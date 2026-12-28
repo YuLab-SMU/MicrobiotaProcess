@@ -30,29 +30,42 @@
 #' }
 get_count <- function(data,
                       featurelist, ...){ 
+    dots <- list(...)
+    na_rm <- isTRUE(dots$na.rm)
     if (missing(featurelist) || is.null(featurelist)){
-        data <- data
-        nums <- !unlist(lapply(data, is.numeric))
-        group <- names(data[,nums,drop=FALSE])
-    }else{
-        data <- merge(data, featurelist, by=0)
-        rownames(data) <- as.vector(data$Row.names)
-        data$Row.names <- NULL
-        group <- colnames(featurelist)
+        is_num <- vapply(data, is.numeric, logical(1))
+        group_cols <- which(!is_num)
+        if (length(group_cols) != 1L) {
+            numcolwise <- getFromNamespace("numcolwise", "plyr")
+            group <- names(data[, !is_num, drop = FALSE])
+            out <- data.frame(ddply(data, group, numcolwise(sum), ...),
+                              check.names = FALSE, stringsAsFactors = FALSE)
+            rownames(out) <- as.vector(out[[group]])
+            out[[group]] <- NULL
+            return(out)
+        }
+        grp_vec <- as.character(data[[group_cols[1L]]])
+        num_mat <- as.matrix(data[, is_num, drop = FALSE])
+    } else {
+        rn_data <- rownames(data)
+        rn_feat <- rownames(featurelist)
+        common_rn <- intersect(rn_data, rn_feat)
+        if (length(common_rn) != nrow(data) || !identical(rn_data, rn_feat)) {
+            ## Preserve exact base::merge(by = 0) row matching & sorted order when rownames differ
+            common_rn <- sort(common_rn)
+            d_sub <- data[match(common_rn, rn_data), , drop = FALSE]
+            f_sub <- featurelist[match(common_rn, rn_feat), , drop = FALSE]
+        } else {
+            d_sub <- data
+            f_sub <- featurelist
+        }
+        is_num <- vapply(d_sub, is.numeric, logical(1))
+        num_mat <- as.matrix(d_sub[, is_num, drop = FALSE])
+        grp_vec <- as.character(f_sub[[1L]])
     }
-    numcolwise <- getFromNamespace("numcolwise", "plyr")
-    data <- data.frame(ddply(data, group, numcolwise(sum), ...), 
-    	     check.names=FALSE, stringsAsFactors=FALSE)   
-    rownames(data) <- as.vector(data[[group]])
-    data[[group]] <- NULL
-    #if (!isTRUE(countmode)){
-    #   	data <- data.frame(prop.table(as.matrix(data), 2), check.names=FALSE, stringsAsFactors=FALSE)
-    #	data <- data*multiplenum
-    #}
-    #if (isTRUE(rownamekeep)){
-    #	data <- data.frame(cbind(feature=rownames(data), data), check.names=FALSE, stringsAsFactors=FALSE)
-    #}
-    return (data)
+    summed <- rowsum(num_mat, group = grp_vec, reorder = TRUE, na.rm = na_rm)
+    out <- data.frame(summed, check.names = FALSE, stringsAsFactors = FALSE)
+    return(out)
 }
 
 

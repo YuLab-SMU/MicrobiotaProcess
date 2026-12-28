@@ -73,6 +73,36 @@ setGeneric("mp_balance_clade",
                standardGeneric("mp_balance_clade")
 )
 
+.is_strict_rooted_binary <- function(tr) {
+    if (!inherits(tr, "phylo") || !ape::is.binary(tr)) {
+        return(FALSE)
+    }
+    inodes <- unique(tr$edge[, 1L])
+    degs <- tabulate(tr$edge[, 1L])[inodes]
+    all(degs == 2L)
+}
+
+.normalize_binary_phylo <- function(tr) {
+    if (ape::has.singles(tr)) {
+        tr <- ape::collapse.singles(tr)
+    }
+    inodes <- unique(tr$edge[, 1L])
+    if (!ape::is.rooted(tr) && any(tabulate(tr$edge[, 1L])[inodes] > 2L)) {
+        tr <- ape::root(tr, outgroup = tr$tip.label[1L], resolve.root = TRUE)
+    }
+    if (!.is_strict_rooted_binary(tr)) {
+        tr <- ape::multi2di(tr)
+    }
+    if (ape::has.singles(tr)) {
+        tr <- ape::collapse.singles(tr)
+    }
+    inodes <- unique(tr$edge[, 1L])
+    if (!.is_strict_rooted_binary(tr) && any(tabulate(tr$edge[, 1L])[inodes] > 2L)) {
+        tr <- ape::multi2di(ape::root(tr, outgroup = tr$tip.label[1L], resolve.root = TRUE))
+    }
+    tr
+}
+
 .balance_clade <- function(.data,
                            .abundance = NULL,
                            force = FALSE, 
@@ -85,13 +115,20 @@ setGeneric("mp_balance_clade",
         warning_wrap("The object did not contain otutree slot.")
         return (NULL)
     }
-    if (!ape::is.binary(otu.tree@phylo)){
+    if (!.is_strict_rooted_binary(otu.tree@phylo)){
         warning_wrap("The otutree is not a binary tree, it would be converted to 
                      binary tree using multi2di of ape automatically!")
-        otu.tree@phylo <- ape::multi2di(otu.tree@phylo)
-        if (!ape::is.binary(otu.tree@phylo)){
+        otu.tree@phylo <- .normalize_binary_phylo(otu.tree@phylo)
+        if (!.is_strict_rooted_binary(otu.tree@phylo)){
             stop_wrap('The multi2di can not convert the otutree to a binary tree automatically, 
                       please convert it to binary tree manually !')
+        }
+        max_nd <- max(otu.tree@phylo$edge)
+        if (nrow(otu.tree@data) > 0L && "node" %in% colnames(otu.tree@data)) {
+            otu.tree@data <- otu.tree@data[otu.tree@data$node <= max_nd, , drop = FALSE]
+        }
+        if (nrow(otu.tree@extraInfo) > 0L && "node" %in% colnames(otu.tree@extraInfo)) {
+            otu.tree@extraInfo <- otu.tree@extraInfo[otu.tree@extraInfo$node <= max_nd, , drop = FALSE]
         }
     }
     action %<>% match.arg(c("add", "get", "only"))
@@ -120,33 +157,44 @@ setGeneric("mp_balance_clade",
                       set 'force=TRUE'. ")
         .abundance <- as.symbol("RareAbundance")
     }
-    da <- .data %>% mp_extract_assays(.abundance = !!.abundance)
+    da <- as.matrix(.data %>% mp_extract_assays(.abundance = !!.abundance))
+    storage.mode(da) <- "double"
     if (relative){
-        da <- apply(da, 2, function(x)x/sum(x) * 100)
+        col_tot <- colSums(da, na.rm = TRUE)
+        da <- sweep(da, 2L, ifelse(col_tot > 0, col_tot, 1), "/") * 100
         .abundance <- as.symbol(paste0("Rel", rlang::as_name(.abundance), 'BySample'))
     }
-    if (any(da<0)){
+    if (any(da < 0, na.rm = TRUE)){
         stop_wrap('The ', rlang::as_name(.abundance), ' can not contain negative value.')
     }
     da <- da + pseudonum
     
-    if (is.null(otu.tree@phylo$node.label)){
+    nl <- otu.tree@phylo$node.label
+    if (is.null(nl)){
         otu.tree@phylo <- ape::makeNodeLabel(otu.tree@phylo)
+    } else {
+        bad_nl <- is.na(nl) | !nzchar(nl)
+        if (any(bad_nl)) {
+            nl[bad_nl] <- paste0("Node", which(bad_nl))
+        }
+        if (anyDuplicated(nl)) {
+            nl <- make.unique(nl, sep = "_")
+        }
+        otu.tree@phylo$node.label <- nl
     }
     sample.da <- .data %>% mp_extract_sample() %>% remove_MP_internal_res()
     index.name <- paste0('BalanceBy', rlang::as_name(.abundance))
-    inodes <- .nodeId(otu.tree, type = 'internal')
+    inodes <- as.integer(.nodeId(otu.tree, type = 'internal'))
 
-    tip2ances <- .convert_balance_tip2ancestors(otu.tree@phylo, inodes)
-    inode.balance <- .internal_balance(x = da, tip2ances = tip2ances, fun = balance_fun)
-    
-    node2offspring <- .balance_offspring_node(tip2ances, inodes, otu.tree)
+    b_struct <- .build_binary_postorder_struct(otu.tree@phylo, inodes)
+    inode.balance <- .internal_balance_fast(x = da, b_struct = b_struct, fun = balance_fun)
+    node2offspring <- .balance_offspring_node_fast(b_struct)
 
     if (action == 'get'){
-        node2label <- otu.tree %>% dplyr::select(.data$node, .data$label, keep.td=FALSE)
-        node2name <- treeio::nodeid(otu.tree, otu.tree@phylo$node.label)
+        node2label <- otu.tree %>% dplyr::select(dplyr::all_of(c("node", "label")), keep.td=FALSE)
+        node2name <- seq_len(otu.tree@phylo$Nnode) + length(otu.tree@phylo$tip.label)
         names(node2name) <- otu.tree@phylo$node.label
-        node2name <- node2name[match(colnames(inode.balance), node2name)]
+        node2name <- node2name[match(as.integer(colnames(inode.balance)), node2name)]
         colnames(inode.balance) <- names(node2name)
         mpse <- MPSE(assays=list(Abundance=t(inode.balance)), colData=sample.da %>% tibble::column_to_rownames(var='Sample'))
         mpse %<>% dplyr::left_join(node2label %>% 
@@ -156,24 +204,30 @@ setGeneric("mp_balance_clade",
         return(mpse)
     }
 
-    inode.balance %<>%
-        as_tibble(rownames = 'Sample') %>%
-        tidyr::pivot_longer(
-          cols = !.data$Sample,
-          names_to = 'node',
-          values_to = index.name
-        ) %>%
-        dplyr::left_join(sample.da, by = 'Sample') %>%
-        tidyr::nest(!!rlang::sym(index.name) := - .data$node) %>%
-        dplyr::mutate_at("node", as.integer)    
+    sample_names <- rownames(inode.balance)
+    s_aligned <- tibble::as_tibble(sample.da[match(sample_names, sample.da$Sample), , drop = FALSE])
+    extra_s_cols <- as.list(s_aligned[setdiff(colnames(s_aligned), "Sample")])
+    n_smp <- length(sample_names)
+    nested_bal <- lapply(seq_len(ncol(inode.balance)), function(k) {
+        cols_k <- c(
+            list(Sample = sample_names),
+            stats::setNames(list(as.numeric(inode.balance[, k])), index.name),
+            extra_s_cols
+        )
+        tibble::new_tibble(cols_k, nrow = n_smp)
+    })
+    inode.balance <- tibble::tibble(
+        node = as.integer(colnames(inode.balance)),
+        !!rlang::sym(index.name) := nested_bal
+    )
 
     if (action == 'only'){
-        da <- otu.tree %>% 
+        da_out <- otu.tree %>% 
               dplyr::filter(!.data$isTip, keep.td = FALSE) %>%
               select('node', 'label') %>%
               dplyr::left_join(inode.balance, by='node') %>%
               dplyr::left_join(node2offspring, by='node')
-        return (da)
+        return (da_out)
     }
 
     if (index.name %in% treeio::get.fields(otu.tree)){
@@ -248,31 +302,6 @@ extract_binary_offspring.treedata <- function(.data, .node, type = 'tips', ...) 
     return(res)
 }
 
-#.internal_balance_clade <- function(node2binary, x, fun, abundance, pseudonum=.001){
-#    newnm <- paste0('BalanceBy', abundance)
-#    res <- lapply(node2binary, function(i){
-#            x %>% 
-#            dplyr::filter(.data$node %in% i) %>%
-#            dplyr::group_by(.data$Sample) %>%
-#            dplyr::summarize(Abun = .internal.aggregate(
-#                   x = .data[[abundance]],
-#                   fun = fun, 
-#                   pseudonum = pseudonum 
-#              )
-#            )
-#         }
-#    )
-#    weight.s <- .weight.subtree.count(node2binary)
-#    res2 <- data.frame(Sample=res[[1]][,1,drop=TRUE]) 
-#    res2[[newnm]] <- weight.s * log((res[[1]][,2,drop=TRUE] + pseudonum) / (res[[2]][,2,drop=TRUE] + pseudonum))
-#    res2 %<>% select('Sample', newnm)
-#    return(res2)
-#}
-# 
-# is_binary_tree <- function(x){
-#     all(lapply(x, length) == 2)
-# }
-
 geometric.mean <- function(x, pseudonum = 0, na.rm = TRUE, nozero=FALSE){
     if (all(x == 0)){
         return(0)
@@ -285,68 +314,193 @@ geometric.mean <- function(x, pseudonum = 0, na.rm = TRUE, nozero=FALSE){
     return(y)
 }
 
-#.internal.aggregate <- function(x, fun, pseudonum = 0.01){
-#    xx <- switch(fun,
-#        mean = mean(x, na.rm=TRUE),
-#        median = median(x, na.rm=TRUE),
-#        geometric.mean = geometric.mean(x, pseudonum=pseudonum)
-#    )
-#    return(xx)
-#}
-#
-#.weight.subtree.count <- function(x){
-#    x <- lapply(x, length)
-#    x <- do.call(`*`, x) / do.call(`+`, x)
-#    return(sqrt(x))
-#}
+## O(N) single-pass postorder dynamic programming for binary descendant tip sets
+.build_binary_postorder_struct <- function(tree, inodes) {
+    n_tip <- length(tree$tip.label)
+    max_node <- max(tree$edge)
+    edge_p <- tree$edge[, 1L]
+    edge_c <- tree$edge[, 2L]
+
+    children_of <- vector("list", max_node)
+    split_ch <- split(edge_c, edge_p)
+    children_of[as.integer(names(split_ch))] <- split_ch
+
+    desc_tips <- vector("list", max_node)
+    for (t_id in seq_len(n_tip)) {
+        desc_tips[[t_id]] <- t_id
+    }
+    post_idx <- ape::reorder.phylo(tree, order = "postorder", index.only = TRUE)
+    post_parents <- unique(edge_p[post_idx])
+    for (p_id in post_parents) {
+        ch <- children_of[[p_id]]
+        desc_tips[[p_id]] <- unlist(desc_tips[ch], use.names = FALSE)
+    }
+
+    k_len <- length(inodes)
+    down_tips <- vector("list", k_len)
+    up_tips <- vector("list", k_len)
+    ch1_vec <- integer(k_len)
+    ch2_vec <- integer(k_len)
+    weights <- numeric(k_len)
+
+    for (k in seq_len(k_len)) {
+        nd <- inodes[k]
+        ch <- children_of[[nd]]
+        ch1 <- ch[1L]
+        ch2 <- ch[2L]
+        t_down <- desc_tips[[ch1]]
+        t_up <- desc_tips[[ch2]]
+        ch1_vec[k] <- ch1
+        ch2_vec[k] <- ch2
+        down_tips[[k]] <- t_down
+        up_tips[[k]] <- t_up
+        n1 <- length(t_down)
+        n2 <- length(t_up)
+        weights[k] <- sqrt((n1 * n2) / (n1 + n2))
+    }
+
+    list(
+        tip_labels = tree$tip.label,
+        inodes = inodes,
+        ch1 = ch1_vec,
+        ch2 = ch2_vec,
+        down_tips = down_tips,
+        up_tips = up_tips,
+        weights = weights
+    )
+}
+
+.balance_offspring_node_fast <- function(b_struct) {
+    tip_labels <- b_struct$tip_labels
+    inodes <- b_struct$inodes
+    ch1 <- b_struct$ch1
+    ch2 <- b_struct$ch2
+    down_tips <- b_struct$down_tips
+    up_tips <- b_struct$up_tips
+    k_len <- length(inodes)
+
+    offspring_list <- vector("list", k_len)
+    for (k in seq_len(k_len)) {
+        nd <- inodes[k]
+        lbl_down <- tip_labels[down_tips[[k]]]
+        lbl_up <- tip_labels[up_tips[[k]]]
+        pseudo <- paste0(
+            nd, ":",
+            paste0(lbl_down, collapse = ";"), "/",
+            paste0(lbl_up, collapse = ";")
+        )
+        offspring_list[[k]] <- tibble::new_tibble(
+            list(
+                Clade = c("down", "up"),
+                Children = c(ch1[k], ch2[k]),
+                offspringTiplabel = list(lbl_down, lbl_up),
+                pseudolabel = c(pseudo, pseudo)
+            ),
+            nrow = 2L
+        )
+    }
+    tibble::tibble(
+        node = as.integer(inodes),
+        Balance_offspring = offspring_list
+    )
+}
+
+.internal_balance_fast <- function(x, b_struct, fun) {
+    tip_labels <- b_struct$tip_labels
+    inodes <- b_struct$inodes
+    down_tips <- b_struct$down_tips
+    up_tips <- b_struct$up_tips
+    weights <- b_struct$weights
+
+    x <- x[match(tip_labels, rownames(x)), , drop = FALSE]
+    n_tip <- nrow(x)
+    n_smp <- ncol(x)
+    n_in <- length(inodes)
+
+    has_nonpos_or_na <- anyNA(x) || any(x <= 0)
+
+    if (fun == "geometric.mean" && !has_nonpos_or_na) {
+        len_down <- lengths(down_tips)
+        len_up <- lengths(up_tips)
+        i_idx <- c(unlist(down_tips, use.names = FALSE), unlist(up_tips, use.names = FALSE))
+        j_idx <- c(rep.int(seq_len(n_in), len_down), rep.int(seq_len(n_in), len_up))
+        v_val <- c(
+            rep.int(weights / len_down, len_down),
+            rep.int(-weights / len_up, len_up)
+        )
+        W <- Matrix::sparseMatrix(i = i_idx, j = j_idx, x = v_val, dims = c(n_tip, n_in))
+        res <- as.matrix(Matrix::crossprod(log(x), W))
+    } else if (fun == "mean" && !has_nonpos_or_na) {
+        len_down <- lengths(down_tips)
+        len_up <- lengths(up_tips)
+        W_down <- Matrix::sparseMatrix(
+            i = unlist(down_tips, use.names = FALSE),
+            j = rep.int(seq_len(n_in), len_down),
+            x = rep.int(1 / len_down, len_down),
+            dims = c(n_tip, n_in)
+        )
+        W_up <- Matrix::sparseMatrix(
+            i = unlist(up_tips, use.names = FALSE),
+            j = rep.int(seq_len(n_in), len_up),
+            x = rep.int(1 / len_up, len_up),
+            dims = c(n_tip, n_in)
+        )
+        m_down <- as.matrix(Matrix::crossprod(x, W_down))
+        m_up <- as.matrix(Matrix::crossprod(x, W_up))
+        res <- sweep(log(m_down / m_up), 2L, weights, "*")
+    } else if (fun == "median" && !has_nonpos_or_na) {
+        col_med <- function(mat_sub) {
+            nr <- nrow(mat_sub)
+            if (nr == 1L) return(as.numeric(mat_sub[1L, ]))
+            if (nr == 2L) return(0.5 * (mat_sub[1L, ] + mat_sub[2L, ]))
+            apply(mat_sub, 2L, stats::median)
+        }
+        res <- matrix(0, nrow = n_smp, ncol = n_in)
+        for (k in seq_len(n_in)) {
+            md_down <- col_med(x[down_tips[[k]], , drop = FALSE])
+            md_up <- col_med(x[up_tips[[k]], , drop = FALSE])
+            res[, k] <- weights[k] * log(md_down / md_up)
+        }
+    } else {
+        ## Exact fallback when pseudonum == 0 leaves zeros or NAs in x
+        bal_fn <- switch(
+            fun,
+            mean = .balance_mean,
+            median = .balance_median,
+            geometric.mean = .balance_geometric.mean
+        )
+        res <- matrix(0, nrow = n_smp, ncol = n_in)
+        for (k in seq_len(n_in)) {
+            idx_d <- down_tips[[k]]
+            idx_u <- up_tips[[k]]
+            for (s in seq_len(n_smp)) {
+                signed_v <- c(x[idx_d, s], -x[idx_u, s])
+                res[s, k] <- bal_fn(signed_v, na.rm = TRUE)
+            }
+        }
+    }
+
+    rownames(res) <- colnames(x)
+    colnames(res) <- as.character(inodes)
+    res
+}
 
 .balance_offspring_node <- function(x, inode, tree){
-    children <- lapply(inode, function(i)treeio::child(tree, i)) %>%
-                stats::setNames(inode) %>%
-                dplyr::bind_cols() %>%
-                dplyr::mutate(Clade=c('down', 'up')) %>%
-                tidyr::pivot_longer(cols = !.data$Clade, names_to='node', values_to='Children')
-    offspringtips <- x %>% tibble::as_tibble(rownames='offspringTiplabel') %>%
-        tidyr::pivot_longer(cols = !.data$offspringTiplabel, names_to='node', values_to='Clade') %>%
-        dplyr::filter(!is.na(.data$Clade)) %>%
-        dplyr::mutate(Clade=ifelse(.data$Clade==1, 'down', 'up')) %>%
-        dplyr::group_by(.data$node, .data$Clade) %>%
-        dplyr::mutate(offspringTiplabel = list(.data$offspringTiplabel)) %>%
-        dplyr::distinct() %>%
-        dplyr::ungroup(.data$Clade) %>%
-        dplyr::mutate(pseudolabel=paste0(.data$node, ':', paste0(lapply(.data$offspringTiplabel, paste0, collapse=';'), collapse='/')))
-    res <- dplyr::left_join(children, offspringtips, by=c('node'='node', 'Clade'='Clade')) %>%
-           dplyr::mutate_at('node', as.integer) %>%
-           tidyr::nest(Balance_offspring = -.data$node)
-    return(res)    
+    b_struct <- .build_binary_postorder_struct(as.phylo(tree), as.integer(inode))
+    .balance_offspring_node_fast(b_struct)
 }
 
 .convert_balance_tip2ancestors <- function(tree, inode){
-    tmp <- treeio::nodeid(tree, tree$tip.label)
-    names(tmp) <- tree$tip.label
-    res <- lapply(inode, function(x){
-        children <- treeio::child(tree, x)
-        unlist(mapply(.build_up_and_down,
-               children, c(1, -1),
-               MoreArgs=list(tree = tree),
-               SIMPLIFY = FALSE
-        ))
-    }) %>%
-    stats::setNames(inode)
-    res <- as.matrix(dplyr::bind_rows(res))
-    rownames(res) <- inode
-    colnames(res) <- names(tmp[match(colnames(res), tmp)])
-    return (t(res))
-}
-
-.build_up_and_down <- function(x, y, tree){
-    newx <- treeio::offspring(tree, x, tiponly = TRUE)
-    if (length(newx)==0){
-        newx <- x
+    b_struct <- .build_binary_postorder_struct(tree, as.integer(inode))
+    n_tip <- length(b_struct$tip_labels)
+    n_in <- length(b_struct$inodes)
+    out <- matrix(NA_real_, nrow = n_tip, ncol = n_in,
+                  dimnames = list(b_struct$tip_labels, as.character(b_struct$inodes)))
+    for (k in seq_len(n_in)) {
+        out[b_struct$down_tips[[k]], k] <- 1
+        out[b_struct$up_tips[[k]], k] <- -1
     }
-    res <- rep(y, length(newx))
-    names(res) <- newx
-    return(res)
+    out
 }
 
 .internal_balance <- function(x, tip2ances, fun){

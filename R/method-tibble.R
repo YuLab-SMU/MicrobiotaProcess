@@ -89,7 +89,7 @@ as_tibble.MPSE <- function(x, ...){
         check_installed('purrr', "for `as_tibble()` with MPSE object.")
         taxada <- taxatree_to_tb(x@taxatree) 
         uniqnm <- setdiff(colnames(taxada), colnames(otuda))
-        taxada %<>% dplyr::select(uniqnm)
+        taxada %<>% dplyr::select(dplyr::all_of(uniqnm))
         taxada <- taxada[,!vapply(taxada, rlang::is_list, logical(1)),drop=FALSE]
         taxavar <- colnames(taxada)  
         taxada %<>% tibble::as_tibble(rownames="OTU")
@@ -165,7 +165,7 @@ trans_to_longer <- function(.data, name){
            tibble::as_tibble(rownames = "OTU", .name_repair = "minimal")
     }
     .data %<>%
-        tidyr::pivot_longer(!.data$OTU, names_to = "Sample", values_to=name)
+        tidyr::pivot_longer(!"OTU", names_to = "Sample", values_to=name)
     return(.data)
 }
 

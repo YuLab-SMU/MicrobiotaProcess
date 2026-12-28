@@ -61,45 +61,49 @@ ggrarecurve.data.frame <- function(obj, sampleda, factorLevels, chunks=400, ...)
 }
 
 #' @method ggrarecurve rarecurve
-#' @importFrom ggplot2 ggplot geom_ribbon aes_string geom_smooth facet_wrap scale_y_continuous
+#' @importFrom ggplot2 ggplot geom_ribbon aes geom_smooth facet_wrap scale_y_continuous
 #' @rdname ggrarecurve
 #' @export
 ggrarecurve.rarecurve <- function(obj,
-    #sampleda, 
     indexNames="Observe", 
     linesize=0.5, 
     facetnrow=1,
     shadow=TRUE, 
-    #chunks=400, 
     factorNames, 
-    #factorLevels, 
     se=FALSE,
     method="lm", 
     formula=y ~ log(x), ...){
     obj <- obj$data 
-    #obj <- get_rarecurve(obj=obj, sampleda=sampleda, chunks=chunks, factorLevels=factorLevels)
-    #obj <- stat_rare(data=obj, chunks=chunks, sampleda=sampleda, factorLevels=factorLevels, plotda=TRUE)
-    mapping <- aes_string(x="readsNums", y="value", color="sample")
+    mapping <- aes(x = .data[["readsNums"]], y = .data[["value"]], color = .data[["sample"]])
     if (!missing(factorNames)){
+        fnm <- factorNames[1L]
         if (shadow){
             obj <- summarySE(obj, measurevar="value", groupvars=c(factorNames, "readsNums", "Alpha"), na.rm=TRUE)
             obj$up <- obj$value - obj$sd
             obj$down <- obj$value + obj$sd
-            mapping <- modifyList(mapping, aes_string(group=factorNames, color=factorNames, fill=factorNames, ymin="up", ymax="down"))
+            mapping <- modifyList(
+                mapping,
+                aes(
+                    group = .data[[fnm]],
+                    color = .data[[fnm]],
+                    fill = .data[[fnm]],
+                    ymin = .data[["up"]],
+                    ymax = .data[["down"]]
+                )
+            )
         }else{
-            mapping <- modifyList(mapping, aes_string(group="sample", color=factorNames))
+            mapping <- modifyList(mapping, aes(group = .data[["sample"]], color = .data[[fnm]]))
         }
     }
     if (!is.null(indexNames)){
         obj <- obj %>% dplyr::filter(.data$Alpha %in% indexNames)
     }
-    p <- ggplot(data=obj, mapping=mapping) #+
+    p <- ggplot(data=obj, mapping=mapping)
     if (!missing(factorNames) && shadow){
-        #p <- p + geom_errorbar(alpha=0.5)
         p <- p + geom_ribbon(alpha=0.3, color=NA, show.legend=FALSE)
     }    
     message("The color has been set automatically, you can reset it manually by adding scale_color_manual(values=yourcolors)")
-    p <- p + geom_smooth(se=se, method = method, size=linesize,formula = formula,...)+
+    p <- p + geom_smooth(se=se, method = method, linewidth=linesize, formula = formula, ...)+
          scale_y_continuous(limits=c(0,NA), oob=scales::squish) +
          facet_wrap(~ Alpha, scales="free", nrow=facetnrow) +
          ylab("alpha metric")+xlab("number of reads")
@@ -177,21 +181,89 @@ stat_rare <- function(data,
 
 #' @keywords internal
 samplealpha <- function(data, chunks=200, seed=123){
-    sdepth <- sum(data)
+    vec <- as.numeric(data)
+    pos <- vec[!is.na(vec) & vec > 0]
+    sdepth <- sum(pos)
+    is_int_counts <- identical(all.equal(pos, round(pos)), TRUE)
+    if (length(pos) == 0L || sdepth <= 0) {
+        if (is_int_counts) {
+            return(data.frame(Observe = 0, Chao1 = 0, ACE = 0, Shannon = 0, Simpson = 0, Pielou = 0, readsNums = 0))
+        }
+        return(data.frame(Observe = 0, Shannon = 0, Simpson = 0, Pielou = 0, readsNums = 0))
+    }
     step <- trunc(sdepth/chunks)
     if (step == 0){
         warning_wrap("The total counts of some samples is less than chunks = ", chunks, "!")
-        step = 2
+        step <- 2
     }
     n <- seq(0, sdepth, by=step)[-1]
     n <- c(n, sdepth)
-    out <- lapply(n, function(x){
-                tmp <- withr::with_seed(seed, get_alphaindex(data, mindepth=x))
-                #tmp <- tmp$indexs
-                tmp$readsNums <- x
-                return(tmp)})
-    out <- do.call("rbind", c(out, make.row.names=FALSE))
+    m_steps <- length(n)
+
+    if (!is_int_counts) {
+        out <- lapply(n, function(x){
+            tmp <- withr::with_seed(seed, get_alphaindex(vec, mindepth=x))
+            tmp$readsNums <- x
+            tmp
+        })
+        out <- do.call("rbind", c(out, make.row.names=FALSE))
+        out[is.na(out)] <- 0
+        return(out)
+    }
+
+    ## Fast deterministic path for single-OTU samples (#117)
+    if (length(pos) == 1L) {
+        return(data.frame(
+            Observe = rep(1, m_steps),
+            Chao1 = rep(1, m_steps),
+            ACE = rep(0, m_steps),
+            Shannon = rep(0, m_steps),
+            Simpson = rep(0, m_steps),
+            Pielou = rep(0, m_steps),
+            readsNums = n
+        ))
+    }
+
+    ## Bit-identical RNG draw per depth step followed by single vectorized matrix pass
+    int_pos <- as.integer(round(pos))
+    row_mat <- matrix(int_pos, nrow = 1L)
+    R <- matrix(0L, nrow = m_steps, ncol = length(int_pos))
+    for (idx in seq_len(m_steps)) {
+        d_m <- n[idx]
+        if (d_m >= sdepth) {
+            R[idx, ] <- int_pos
+        } else {
+            R[idx, ] <- as.integer(withr::with_seed(seed, vegan::rrarefy(row_mat, d_m)))
+        }
+    }
+
+    P <- R / n
+    logP <- log(P)
+    logP[R <= 0L] <- 0
+    Shannon <- -rowSums(P * logP)
+    Simpson <- 1 - rowSums(P * P)
+    Observe <- as.numeric(rowSums(R > 0L))
+    Pielou <- ifelse(Observe > 1, Shannon / log(Observe), 0)
+
+    spn <- vegan::estimateR(R)
+    if (is.null(dim(spn))) {
+        Chao1 <- unname(spn[2L])
+        ACE <- unname(spn[4L])
+    } else {
+        Chao1 <- as.numeric(spn[2L, ])
+        ACE <- as.numeric(spn[4L, ])
+    }
+
+    out <- data.frame(
+        Observe = Observe,
+        Chao1 = Chao1,
+        ACE = ACE,
+        Shannon = Shannon,
+        Simpson = Simpson,
+        Pielou = Pielou,
+        readsNums = n
+    )
     out[is.na(out)] <- 0
-    return (out)
+    return(out)
 }
 

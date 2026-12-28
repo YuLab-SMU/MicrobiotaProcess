@@ -348,8 +348,8 @@ mp_import_metaphlan <- function(profile, mapfilename=NULL, treefile=NULL, linenu
     
     if (length(rowdaindx)>0){
         rowda <- assay %>%
-                 dplyr::select(rowdaindx)
-        assay %<>% dplyr::select(-rowdaindx)
+                 dplyr::select(dplyr::all_of(rowdaindx))
+        assay %<>% dplyr::select(-dplyr::all_of(rowdaindx))
     }else{
         rowda <- NULL
     }

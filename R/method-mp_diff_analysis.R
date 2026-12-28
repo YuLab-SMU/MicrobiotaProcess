@@ -937,36 +937,49 @@ mp_plot_diff_cladogram <- function(
                   as.treedata()
         offset.max <- max(dplyr::pull(.data, .data$nodeDepth), na.rm = TRUE) 
         
+        grp_nm <- rlang::as_name(.group)
         if (inherits(rlang::quo_get_expr(.size), "call")){
-            mapping.point <- aes_string(size = rlang::as_label(.size), 
-                                        fill = rlang::as_name(.group))
+            mapping.point <- ggplot2::aes(size = !!.size, fill = .data[[grp_nm]])
         }else{
-            mapping.point <- aes_string(size = paste0("-log10(", gsub("^\"|\"$", "", rlang::as_name(.size)), ")"), 
-                                        fill = rlang::as_name(.group))
+            sz_sym <- rlang::sym(gsub("^\"|\"$", "", rlang::as_name(.size)))
+            mapping.point <- ggplot2::aes(size = -log10(!!sz_sym), fill = .data[[grp_nm]])
+        }
+
+        bg_filter <- if (removeUnknown) {
+            td_filter(is.na(!!.group) | grepl('__un_', .data$label))
+        } else {
+            td_filter(is.na(!!.group))
+        }
+        hi_filter <- if (removeUnknown) {
+            td_filter(!is.na(!!.group) & !grepl('__un_', .data$label))
+        } else {
+            td_filter(!is.na(!!.group))
         }
 
         p <- ggtree(.data, layout = layout, size = bg.tree.size, color = bg.tree.color) +
              geom_point(
-                data = ifelse(removeUnknown, td_filter(is.na(!!.group) | grepl('__un_', .data$label)),
-                         td_filter(is.na(!!.group))
-                       ),
-                mapping = aes_(x = ~x, y = ~y), 
+                data = bg_filter,
+                mapping = ggplot2::aes(x = .data[["x"]], y = .data[["y"]]), 
                 color = bg.point.color,
                 fill = bg.point.fill, 
                 size = bg.point.size, 
                 shape = 21, 
-                stroke = bg.point.stroke,
+                stroke = bg.point.stroke
              ) +
              ggtree::geom_hilight(
                 data = td_mutate(
                          extend = (offset.max + 1 - .data$nodeDepth) * 1,
-                         .f = ifelse(removeUnknown, td_filter(!is.na(!!.group) & !grepl('__un_', .data$label)), 
-                                     td_filter(!is.na(!!.group)))
+                         .f = hi_filter
                        ),
-                mapping = aes_string(node = "node", fill = rlang::as_name(.group), color = rlang::as_name(.group), extend = "extend"),
-                size = hilight.size,
+                mapping = ggplot2::aes(
+                    node = !!rlang::sym("node"),
+                    fill = !!.group,
+                    color = !!.group,
+                    extend = !!rlang::sym("extend")
+                ),
+                linewidth = hilight.size,
                 alpha = hilight.alpha,
-                show.legend = FALSE,
+                show.legend = FALSE
              )
         
         if (removeUnknown){
@@ -976,14 +989,22 @@ mp_plot_diff_cladogram <- function(
         }
         
         if (nrow(flag.clade) > 0){
+            cladelab_filter <- if (removeUnknown) {
+                td_filter(!is.na(!!.group) & !.data$isTip & !grepl('__un_', .data$label))
+            } else {
+                td_filter(!is.na(!!.group) & !.data$isTip)
+            }
             p <- p +
              ggtree::geom_cladelab(
                 data = td_mutate(
                          offset = (offset.max + 1 - .data$nodeDepth) * 0.88,
-                         .f = ifelse(removeUnknown, td_filter(!is.na(!!.group) & !.data$isTip & !grepl('__un_', .data$label)),
-									 td_filter(!is.na(!!.group) & !.data$isTip))
+                         .f = cladelab_filter
                        ),
-                mapping = aes_string(node = "node", label = "label", offset = "offset"),
+                mapping = ggplot2::aes(
+                    node = !!rlang::sym("node"),
+                    label = !!rlang::sym("label"),
+                    offset = !!rlang::sym("offset")
+                ),
                 geom = 'shadowtext',
                 angle = "auto",
                 horizontal = FALSE,
@@ -997,28 +1018,28 @@ mp_plot_diff_cladogram <- function(
         p <- p + 
              ggnewscale::new_scale_color() + 
              geom_point(
-                data = td_mutate(
-                         Label = paste0(letters[seq_len(length(.data$label))], ":", .data$label),
-                         .f = td_filter(!is.na(!!.group) & .data$nodeDepth %in% annot.index),
-                ),
-                mapping = aes_(x = 0, y = 0, color = ~.LABEL),
+                data = td_filter(!is.na(!!.group) & .data$nodeDepth %in% annot.index),
+                mapping = ggplot2::aes(x = 0, y = 0, color = .data[[".LABEL"]]),
                 size = 0,
                 stroke = 0
              ) +
              geom_point(
-               data = ifelse(removeUnknown, td_filter(!grepl("__un_", .data$label) & !is.na(!!.group)), td_filter(!is.na(!!.group))),
+               data = hi_filter,
                mapping = mapping.point,
                shape = 21,
-               stroke = .1,
-               #show.legend = c(fill = FALSE)
+               stroke = .1
              )
          
         if (!as.tiplab){
+            tip_repel_filter <- if (removeUnknown) {
+                td_filter(!is.na(!!.group) & .data$isTip & !grepl("__un_", .data$label))
+            } else {
+                td_filter(!is.na(!!.group) & .data$isTip)
+            }
             p <- p + 
                  ggrepel::geom_text_repel(
-                    data = ifelse(removeUnknown, td_filter(!is.na(!!.group) & .data$isTip & !grepl("__un_", .data$label)), 
-                             td_filter(!is.na(!!.group) & .data$isTip)),
-                    mapping = aes_(x = ~x, y = ~y, label = ~label),
+                    data = tip_repel_filter,
+                    mapping = ggplot2::aes(x = .data[["x"]], y = .data[["y"]], label = .data[["label"]]),
                     size = label.size,
                     min.segment.length = 0,
                     bg.colour = 'white'
@@ -1026,8 +1047,7 @@ mp_plot_diff_cladogram <- function(
         }else{
 	        p <- p +
                  ggtree::geom_tiplab(
-                    data = ifelse(removeUnknown, td_filter(!is.na(!!.group) & !grepl("__un_", .data$label)),
-                             td_filter(!is.na(!!.group))),
+                    data = hi_filter,
                     offset = 0.78,
                     size = label.size,
                     geom = 'shadowtext',
@@ -1677,64 +1697,134 @@ set_diff_boxplot_color <- function(
 #' @method ggplot_add ScaleDiffClade
 #' @export
 ggplot_add.ScaleDiffClade <- function(object, plot, object_name, ...){
-    if (packageVersion("ggnewscale") >= '0.5.0'){
-        index <- which(plot$scales$find("colour_ggnewscale_1"))
-    }else{
-        index <- which(plot$scales$find('fill'))
+    is_new_ns <- packageVersion("ggnewscale") >= '0.5.0'
+    index <- if (is_new_ns) {
+        which(plot$scales$find("colour_ggnewscale_1"))
+    } else {
+        which(plot$scales$find("fill"))
     }
-    ss <- plot$scales$scales[[index]]
+    if (length(index) == 0L) {
+        index <- which(plot$scales$find("fill"))
+    }
+    ss <- if (length(index) >= 1L) plot$scales$scales[[index[1L]]] else NULL
+
+    n_grp <- .count_diffclade_groups(plot)
     original.fill <- FALSE
     if (is.null(object$values)){
-        object$values <- ss$palette.cache
+        pal_vals <- if (!is.null(ss)) ss$palette.cache else NULL
+        if (is.null(pal_vals) && !is.null(ss) && is.function(ss$palette) && n_grp > 0L) {
+            pal_vals <- tryCatch(ss$palette(n_grp), error = function(e) NULL)
+        }
+        if (is.null(pal_vals) || length(pal_vals) < max(1L, n_grp)) {
+            k_pal <- max(1L, n_grp)
+            pal_vals <- if (k_pal <= 8L) {
+                grDevices::hcl(h = seq(15, 375, length.out = k_pal + 1L)[seq_len(k_pal)], l = 65, c = 100)
+            } else {
+                get_cols(k_pal)
+            }
+        }
+        object$values <- pal_vals
         original.fill <- TRUE
     }
-	params <- object$params
+
+    params <- object$params
     object$params <- NULL
     object <- c(object, params)
     if (!'guide' %in% names(object)){
         object$guide <- ggplot2::guide_legend(order = 1, override.aes = list(alpha=1, size=3, shape=22))
-    }else{
-        if (object$guide$order %in% c(0, 2)){
-            object$guide$order <- 1
-        }
+    }else if (!is.character(object$guide) && !is.null(object$guide$order) && object$guide$order %in% c(0, 2)){
+        object$guide$order <- 1
     }
     new.fill.scale <- do.call('scale_fill_manual', object)
-    object$aesthetics <- ifelse(packageVersion("ggnewscale") >= '0.5.0' , "colour_ggnewscale_1", 'colour_new')
+    object$aesthetics <- if (is_new_ns) "colour_ggnewscale_1" else "colour_new"
     object$guide <- 'none'
     original.color <- do.call(scale_color_manual, object)
+
     color.label <- .build_color_values(plot, values=object$values)
-    object$values <- color.label
-    object$aesthetics <- 'colour'
-    object$labels <- waiver()
-    object$breaks <- names(color.label)
-    object$guide <- ggplot2::guide_legend(
-                       ncol = ifelse(length(color.label) > 30, 2, 1), 
-                       override.aes = list(size = 3),
-                       order = 2
-                    )
-    new.color.scale <- do.call('scale_color_manual', c(list(name = NULL), object))
-    if (original.fill){
-        object <- new.color.scale
-    }else{
-        object <- list(new.fill.scale, original.color, new.color.scale) 
+    if (length(color.label) > 0L) {
+        col_args <- object
+        col_args$values <- color.label
+        col_args$aesthetics <- 'colour'
+        col_args$labels <- waiver()
+        col_args$breaks <- names(color.label)
+        col_args$guide <- ggplot2::guide_legend(
+            ncol = if (length(color.label) > 30L) 2L else 1L,
+            override.aes = list(size = 3),
+            order = 2
+        )
+        new.color.scale <- do.call('scale_color_manual', c(list(name = NULL), col_args))
+    } else {
+        new.color.scale <- ggplot2::scale_color_discrete(guide = "none")
     }
-    ggplot_add(object, plot, object_name, ...)
+
+    if (original.fill){
+        to_add <- new.color.scale
+    }else{
+        to_add <- list(new.fill.scale, original.color, new.color.scale) 
+    }
+    ggplot_add(to_add, plot, object_name, ...)
+}
+
+.extract_hilight_group_col <- function(plot) {
+    idx <- which(vapply(
+        plot$layers,
+        function(x) any(grepl('GeomHilight', class(x[['geom']]))),
+        logical(1)
+    ))
+    if (length(idx) == 0L) {
+        return(NULL)
+    }
+    grp_quo <- plot$layers[[idx[1L]]]$mapping$fill
+    if (is.null(grp_quo)) {
+        return(NULL)
+    }
+    tryCatch(rlang::as_name(grp_quo), error = function(e) NULL)
+}
+
+.count_diffclade_groups <- function(plot) {
+    grp_col <- .extract_hilight_group_col(plot)
+    if (is.null(grp_col) || !is.data.frame(plot$data) || !grp_col %in% colnames(plot$data)) {
+        return(0L)
+    }
+    vals <- plot$data[[grp_col]]
+    length(unique(vals[!is.na(vals)]))
 }
 
 .build_color_values <- function(plot, values){
-    idx <- which(unlist(lapply(plot$layers, function(x) any(grepl('GeomHilightRect', class(x[['geom']]))))))
-    group <- plot$layers[[idx]]$mapping$fill    
-    group.cols <- plot$data %>%
-        dplyr::filter(!is.na(!!group)) %>%	
-        dplyr::select(!!group) %>% 
-        dplyr::distinct() %>%
-        dplyr::arrange(!!group) %>%
-        dplyr::mutate(colors=values[seq_len(nrow(.))])
-    group.cols <- plot$data %>% 
-        dplyr::filter(!is.na(.data$.LABEL)) %>% 
-        dplyr::select(!!group, !!rlang::sym('.LABEL')) %>%
-        dplyr::left_join(group.cols, by=rlang::as_name(group)) %>%
-        dplyr::pull(.data$colors, name=.data$.LABEL)
-    return(group.cols)
+    grp_col <- .extract_hilight_group_col(plot)
+    if (is.null(grp_col) || !is.data.frame(plot$data) ||
+        !all(c(grp_col, ".LABEL") %in% colnames(plot$data))) {
+        return(character(0))
+    }
+    g_vec <- plot$data[[grp_col]]
+    non_na_g <- g_vec[!is.na(g_vec)]
+    if (length(non_na_g) == 0L) {
+        return(character(0))
+    }
+    u_groups <- if (is.factor(non_na_g)) {
+        intersect(levels(non_na_g), as.character(unique(non_na_g)))
+    } else {
+        sort(unique(non_na_g))
+    }
+    n_u <- length(u_groups)
+    if (length(values) < n_u) {
+        values <- if (length(values) == 0L) get_cols(n_u) else rep_len(values, n_u)
+    }
+    pal_map <- if (!is.null(names(values)) && all(as.character(u_groups) %in% names(values))) {
+        unname(values[as.character(u_groups)])
+    } else {
+        unname(values[seq_len(n_u)])
+    }
+    names(pal_map) <- as.character(u_groups)
+
+    has_lbl <- !is.na(plot$data[[".LABEL"]]) & !is.na(g_vec)
+    if (!any(has_lbl)) {
+        return(character(0))
+    }
+    lbls <- as.character(plot$data[[".LABEL"]][has_lbl])
+    grps <- as.character(g_vec[has_lbl])
+    out <- unname(pal_map[grps])
+    names(out) <- lbls
+    out
 }
 

@@ -193,6 +193,170 @@ setGeneric("mp_cal_abundance",
     standardGeneric("mp_cal_abundance")
 })
 
+.rowsum_preserve_na <- function(mat, grp_vec) {
+    grp_chr <- as.character(grp_vec)
+    na_sentinel <- "\x01__MP_NA_SENTINEL__"
+    has_na <- anyNA(grp_chr)
+    if (has_na) {
+        grp_chr[is.na(grp_chr)] <- na_sentinel
+    }
+    agg <- rowsum(mat, group = grp_chr, reorder = FALSE, na.rm = TRUE)
+    lbls <- rownames(agg)
+    if (has_na) {
+        lbls[lbls == na_sentinel] <- NA_character_
+        rownames(agg) <- NULL
+    }
+    list(matrix = agg, labels = lbls)
+}
+
+.cal_abundance_from_matrix <- function(mat, tax_map_df, sampleda_aligned, abun_nm, byID2, relative) {
+    sample_ids <- colnames(mat)
+    m_len <- length(sample_ids)
+    col_tot <- colSums(mat, na.rm = TRUE)
+    safe_col_denom <- ifelse(col_tot > 0, col_tot, 1)
+
+    otu_rel_mat <- NULL
+    if (is.null(byID2) && isTRUE(relative)) {
+        otu_rel_mat <- sweep(mat, 2L, safe_col_denom, "/") * 100
+        if (any(col_tot == 0)) {
+            otu_rel_mat[, col_tot == 0] <- 0
+        }
+    }
+
+    tax_cols <- colnames(tax_map_df)
+    da_list <- vector("list", length(tax_cols))
+
+    if (is.null(byID2)) {
+        newabun <- abun_nm
+        bygroup <- paste0(abun_nm, "BySample")
+        newRelabun <- paste0("Rel", abun_nm, "BySample")
+        sampledat <- tibble::as_tibble(remove_MP_internal_res(x = sampleda_aligned))
+        extra_sample_cols <- as.list(sampledat[setdiff(colnames(sampledat), "Sample")])
+
+        for (idx_r in seq_along(tax_cols)) {
+            r_nm <- tax_cols[idx_r]
+            f_vec <- as.character(tax_map_df[[r_nm]])
+            if (idx_r == 1L && !anyNA(f_vec) && !anyDuplicated(f_vec)) {
+                rank_abun <- mat
+                feat_labels <- f_vec
+                rank_rel <- otu_rel_mat
+            } else {
+                rs_obj <- .rowsum_preserve_na(mat, f_vec)
+                rank_abun <- rs_obj$matrix
+                feat_labels <- rs_obj$labels
+                if (isTRUE(relative)) {
+                    rank_rel <- sweep(rank_abun, 2L, safe_col_denom, "/") * 100
+                    if (any(col_tot == 0)) {
+                        rank_rel[, col_tot == 0] <- 0
+                    }
+                } else {
+                    rank_rel <- NULL
+                }
+            }
+
+            n_feat <- nrow(rank_abun)
+            nested_col <- if (isTRUE(relative)) {
+                lapply(seq_len(n_feat), function(k) {
+                    cols_k <- c(
+                        list(Sample = sample_ids),
+                        stats::setNames(
+                            list(as.numeric(rank_abun[k, ]), as.numeric(rank_rel[k, ])),
+                            c(newabun, newRelabun)
+                        ),
+                        extra_sample_cols
+                    )
+                    tibble::new_tibble(cols_k, nrow = m_len)
+                })
+            } else {
+                lapply(seq_len(n_feat), function(k) {
+                    cols_k <- c(
+                        list(Sample = sample_ids),
+                        stats::setNames(list(as.numeric(rank_abun[k, ])), newabun),
+                        extra_sample_cols
+                    )
+                    tibble::new_tibble(cols_k, nrow = m_len)
+                })
+            }
+            da_list[[idx_r]] <- tibble::tibble(
+                OTU = feat_labels,
+                !!rlang::sym(bygroup) := nested_col
+            )
+        }
+    } else {
+        grp_suffix <- paste0(byID2, collapse = "And")
+        newabun <- paste0(abun_nm, "By", grp_suffix)
+        bygroup <- newabun
+        newRelabun <- paste0("Rel", abun_nm, "By", grp_suffix)
+
+        grp_df <- tibble::as_tibble(sampleda_aligned[, byID2, drop = FALSE])
+        key_parts <- lapply(grp_df, function(col) {
+            chr <- as.character(col)
+            ifelse(is.na(col), "\x01__MP_NA__", paste0("V:", chr))
+        })
+        comp_key <- if (length(key_parts) == 1L) {
+            key_parts[[1L]]
+        } else {
+            do.call(paste, c(key_parts, list(sep = "\x02")))
+        }
+        u_keys <- unique(comp_key)
+        grp_code <- match(comp_key, u_keys)
+        grp_unique <- grp_df[!duplicated(grp_code), , drop = FALSE]
+        g_len <- nrow(grp_unique)
+        grp_cols_list <- as.list(grp_unique)
+        grp_counts <- as.numeric(tabulate(grp_code, nbins = g_len))
+        grp_tot <- as.numeric(rowsum(col_tot, group = grp_code, reorder = TRUE, na.rm = TRUE))
+        safe_grp_denom <- ifelse(grp_tot > 0, grp_tot, 1)
+
+        for (idx_r in seq_along(tax_cols)) {
+            r_nm <- tax_cols[idx_r]
+            f_vec <- as.character(tax_map_df[[r_nm]])
+            if (idx_r == 1L && !anyNA(f_vec) && !anyDuplicated(f_vec)) {
+                rank_abun <- mat
+                feat_labels <- f_vec
+            } else {
+                rs_obj <- .rowsum_preserve_na(mat, f_vec)
+                rank_abun <- rs_obj$matrix
+                feat_labels <- rs_obj$labels
+            }
+            n_feat <- nrow(rank_abun)
+            grp_sum_t <- rowsum(t(rank_abun), group = grp_code, reorder = TRUE, na.rm = TRUE)
+            grp_sum_mat <- matrix(t(grp_sum_t), nrow = n_feat, ncol = g_len)
+
+            if (isTRUE(relative)) {
+                grp_rel_mat <- sweep(grp_sum_mat, 2L, safe_grp_denom, "/") * 100
+                if (any(grp_tot == 0)) {
+                    grp_rel_mat[, grp_tot == 0] <- 0
+                }
+                nested_col <- lapply(seq_len(n_feat), function(k) {
+                    cols_k <- c(
+                        grp_cols_list,
+                        stats::setNames(
+                            list(as.numeric(grp_sum_mat[k, ]), as.numeric(grp_rel_mat[k, ])),
+                            c(newabun, newRelabun)
+                        )
+                    )
+                    tibble::new_tibble(cols_k, nrow = g_len)
+                })
+            } else {
+                grp_mean_mat <- sweep(grp_sum_mat, 2L, grp_counts, "/")
+                nested_col <- lapply(seq_len(n_feat), function(k) {
+                    cols_k <- c(
+                        grp_cols_list,
+                        stats::setNames(list(as.numeric(grp_mean_mat[k, ])), newabun)
+                    )
+                    tibble::new_tibble(cols_k, nrow = g_len)
+                })
+            }
+            da_list[[idx_r]] <- tibble::tibble(
+                OTU = feat_labels,
+                !!rlang::sym(bygroup) := nested_col
+            )
+        }
+    }
+
+    list(da_list = da_list, otu_rel_mat = otu_rel_mat)
+}
+
 #' @rdname mp_cal_abundance-methods
 #' @aliases mp_cal_abundance,MPSE 
 #' @importFrom dplyr across
@@ -233,89 +397,90 @@ setMethod("mp_cal_abundance", signature(.data="MPSE"),
                       you can set 'force=TRUE'. ")
         .abundance <- as.symbol("RareAbundance")
     }
+    abun_nm <- rlang::as_name(.abundance)
     assaysvar <- .data %>% SummarizedExperiment::assayNames()
     xx <- SummarizedExperiment::assays(.data)@listData
-
-    da <- xx[[rlang::as_name(.abundance)]] %>%
-          tibble::as_tibble(rownames="OTU") %>%
-          data.table::setDT() %>% 
-          dtplyr::lazy_dt(immutable = FALSE) %>%
-          tidyr::pivot_longer(!as.symbol("OTU"), names_to="Sample", values_to=rlang::as_name(.abundance))
+    mat <- as.matrix(xx[[abun_nm]])
+    storage.mode(mat) <- "double"
 
     sampleda <- .data %>% mp_extract_sample()
-    #if (ncol(sampleda)==1){
-    #    sampleda %<>% dplyr::mutate(.DTPLYREXTRA=0)
-    #}
+    sampleda_aligned <- sampleda[match(colnames(mat), sampleda$Sample), , drop = FALSE]
 
-    da %<>% left_join(sampleda, by="Sample", suffix=c("", ".y"))
-    #if (".DTPLYREXTRA" %in% colnames(sampleda)){
-    #    sampleda %<>% select(-".DTPLYREXTRA")
-    #}
-    otumeta <-
-        SummarizedExperiment::rowData(.data) %>%
-        avoid_conflict_names() %>%
-        tibble::as_tibble(rownames="OTU")
-    
-    if (ncol(otumeta) > 1){
-        da %<>% dplyr::left_join(otumeta, by="OTU", suffix=c("", ".y"))
-    }
-    
     if (!is.null(.data@taxatree)){
         taxada <- .data %>% mp_extract_taxonomy()
-        da %<>% dplyr::left_join(taxada, by="OTU", suffix=c("", ".y"))
-        taxavar <- colnames(taxada)
+        tax_map_df <- taxada[match(rownames(mat), taxada$OTU), , drop = FALSE]
+        tax_map_df$OTU <- rownames(mat)
     }else{
-        taxavar <- "OTU"
+        tax_map_df <- data.frame(OTU = rownames(mat), stringsAsFactors = FALSE)
     }
-    if (!rlang::quo_is_null(.group)){
-        da1 <- lapply(rlang::syms(taxavar), 
-                      .internal_cal_feature_abun,
-                                         da = da, 
-                                         .abundance = .abundance, 
-                                         byID = .group,
-                                         relative = relative,
-                                         sampleda = NULL
-               )
-    }else{
-        sampledat <- remove_MP_internal_res(x=sampleda)
-        da1 <- lapply(rlang::syms(taxavar),
-                      .internal_cal_feature_abun,
-                                         da = da,
-                                         .abundance = .abundance,
-                                         byID = as.symbol("Sample"),
-                                         relative = relative,
-                                         sampleda = sampledat
-               )
+
+    byID2 <- if (rlang::quo_is_null(.group)) NULL else quo.vect_to_str.vect(.group)
+
+    if (is.null(byID2) || all(byID2 %in% colnames(sampleda_aligned))) {
+        fast_res <- .cal_abundance_from_matrix(
+            mat = mat,
+            tax_map_df = tax_map_df,
+            sampleda_aligned = sampleda_aligned,
+            abun_nm = abun_nm,
+            byID2 = byID2,
+            relative = relative
+        )
+        da1 <- fast_res$da_list
+        otu_rel_mat <- fast_res$otu_rel_mat
+    } else {
+        ## Fallback when .group references an OTU rowData column rather than sample metadata
+        da <- tibble::as_tibble(mat, rownames = "OTU") %>%
+              tidyr::pivot_longer(!as.symbol("OTU"), names_to = "Sample", values_to = abun_nm) %>%
+              dplyr::left_join(sampleda, by = "Sample", suffix = c("", ".y"))
+        otumeta <- SummarizedExperiment::rowData(.data) %>%
+                   avoid_conflict_names() %>%
+                   tibble::as_tibble(rownames = "OTU")
+        if (ncol(otumeta) > 1L) {
+            da %<>% dplyr::left_join(otumeta, by = "OTU", suffix = c("", ".y"))
+        }
+        if (ncol(tax_map_df) > 1L) {
+            da %<>% dplyr::left_join(tax_map_df, by = "OTU", suffix = c("", ".y"))
+        }
+        da1 <- lapply(
+            rlang::syms(colnames(tax_map_df)),
+            .internal_cal_feature_abun,
+            da = da,
+            .abundance = .abundance,
+            byID = .group,
+            relative = relative,
+            sampleda = NULL
+        )
+        otu_rel_mat <- NULL
     }
 
     if (rlang::quo_is_null(.group) && relative){
-        newRelabun <- paste0("Rel", rlang::as_name(.abundance), "BySample")
-        otuRelabun <- da1[[1]] %>% 
-				      tidyr::unnest(cols=paste0(rlang::as_name(.abundance),"BySample")) %>%
-                      select(-!!.abundance) %>%
-                      tidyr::pivot_wider(id_cols="OTU", names_from="Sample", values_from=newRelabun) %>%
-                      tibble::column_to_rownames(var="OTU")
-        SummarizedExperiment::assays(.data) <- c(xx, list(otuRelabun)) %>% 
-            setNames(c(assaysvar, newRelabun))
+        newRelabun <- paste0("Rel", abun_nm, "BySample")
+        otuRelabun <- as.data.frame(otu_rel_mat, check.names = FALSE)
+        xx[[newRelabun]] <- otuRelabun
+        SummarizedExperiment::assays(.data, withDimnames = FALSE) <- xx
     }
     
     da1 %<>% 
          dplyr::bind_rows() %>%
-         #nest_internal() 
          rename(label="OTU")
 
     if (!is.null(.data@taxatree)){
         extranm <- intersect(colnames(da1), c(colnames(.data@taxatree@data), colnames(.data@taxatree@extraInfo)))
-        .data@taxatree %<>% tidytree::select(-c(extranm), keep.td=TRUE) %>%  
-            treeio::full_join(da1, by="label")
+        if (length(extranm) > 0L) {
+            .data@taxatree %<>% tidytree::select(-dplyr::all_of(extranm), keep.td=TRUE)
+        }
+        .data@taxatree %<>% treeio::full_join(da1, by="label")
     }else{
         .data %<>% left_join(da1, by=c("OTU"="label"))
     }
     otutree <- .data %>% mp_extract_tree(type="otutree") %>% suppressMessages()
     if (!is.null(otutree)){
-        da1 %<>% dplyr::filter(!!as.symbol("label") %in% otutree@phylo$tip.label)
-        extranm <- intersect(colnames(da1), c(colnames(otutree@data), colnames(otutree@extraInfo)))
-        otutree(.data) <- otutree %>% tidytree::select(-c(extranm), keep.td=TRUE) %>% treeio::full_join(da1, by="label")
+        da1_otu <- da1 %>% dplyr::filter(!!as.symbol("label") %in% otutree@phylo$tip.label)
+        extranm <- intersect(colnames(da1_otu), c(colnames(otutree@data), colnames(otutree@extraInfo)))
+        if (length(extranm) > 0L) {
+            otutree <- otutree %>% tidytree::select(-dplyr::all_of(extranm), keep.td=TRUE)
+        }
+        otutree(.data) <- otutree %>% treeio::full_join(da1_otu, by="label")
     }
     
     if (action=="add"){
@@ -328,11 +493,11 @@ setMethod("mp_cal_abundance", signature(.data="MPSE"),
     }else if (action=="only"){
        if (is.null(.data@taxatree)){
            da1 %<>% 
-               tidyr::unnest () %>% 
+               tidyr::unnest() %>% 
                suppressWarnings()
            
            if (ncol(sampleda)>1){
-               sampleda %<>% dplyr::select(c("Sample", setdiff(colnames(sampleda), colnames(da1))))
+               sampleda %<>% dplyr::select(dplyr::all_of(c("Sample", setdiff(colnames(sampleda), colnames(da1)))))
                da1 %<>% dplyr::left_join(sampleda, by="Sample", suffix=c("", ".y")) %>% dplyr::distinct()
            }
        }else{
@@ -347,9 +512,6 @@ setMethod("mp_cal_abundance", signature(.data="MPSE"),
 })
 
 .internal_cal_feature_abun <- function(feature, da, .abundance, byID, relative, sampleda){
-    #feature <- rlang::enquo(feature)
-    #.abundance <- rlang::enquo(.abundance)
-    #byID <- rlang::enquo(byID)
     byID2 <- quo.vect_to_str.vect(byID)
     if (length(byID2) > 1){
         Totalnm <- paste0("TotalNumsBy", paste0(byID2, collapse="And"))
@@ -364,14 +526,10 @@ setMethod("mp_cal_abundance", signature(.data="MPSE"),
         bygroup <- newabun
     }
 
-    #da %<>% dplyr::group_by(across(!!byID)) %>%
-    #    dplyr::mutate(across(!!.abundance, sum, .names=Totalnm)) %>%
-    #    dplyr::group_by(!!feature, .add = TRUE) #%>%
     if ((length(byID2) > 1 || !'Sample' %in% byID2) && !relative){
        da %<>% dplyr::group_by(!!as.symbol("Sample"), !!feature) %>%
            dplyr::mutate(across(!!.abundance, sum, .names=Totalnm))  %>%
            dplyr::group_by(!!byID, !!feature) %>% 
-           #dplyr::group_by(!!feature, .add=TRUE) 
            dplyr::mutate(across(!!as.symbol(Totalnm), mean, .names=newabun))
     }else{
        da %<>% dplyr::group_by(across(!!byID)) %>%
@@ -428,70 +586,106 @@ setMethod("mp_cal_abundance", signature(.data="MPSE"),
         .abundance <- as.symbol("RareAbundance")        
     }
 
+    abun_nm <- rlang::as_name(.abundance)
     assaysvar <- .data %>% attr("assaysvar")
     taxavar <- .data %>% attr("taxavar")
     sampleda <- .data %>% mp_extract_sample()
-    if (!is.null(taxavar)){
-        taxavar <- c("OTU", taxavar)
-    }else{
-        taxavar <- "OTU"    
-    }
-    dat <- .data %>% 
-            as_tibble() %>% 
-            data.table::setDT() %>% 
-            dtplyr::lazy_dt(immutable = FALSE)
-    #if (ncol(sampleda)==1){
-    #    sampleda %<>% dplyr::mutate(.DTPLYREXTRA=0)
-    #    dat %<>% left_join(sampleda, by="Sample", suffix=c("", ".y"))
-    #    sampleda %<>% select(-".DTPLYREXTRA")
-    #}
+    tax_cols <- if (!is.null(taxavar)) c("OTU", taxavar) else "OTU"
+    byID2 <- if (rlang::quo_is_null(.group)) NULL else quo.vect_to_str.vect(.group)
 
-    if (!rlang::quo_is_null(.group)){
-        da1 <- lapply(rlang::syms(taxavar), 
-                      .internal_cal_feature_abun,
-                                         da = dat,
-                                         .abundance = .abundance,
-                                         byID = .group,
-                                         relative = relative,
-                                         sampleda = NULL
-                      )
-    }else{
-        sampledat <- remove_MP_internal_res(x=sampleda)
-        da1 <- lapply(rlang::syms(taxavar), 
-                      .internal_cal_feature_abun,
-                                         da = dat,
-                                         .abundance = .abundance,
-                                         byID = as.symbol("Sample"),
-                                         relative = relative,
-                                         sampleda = sampledat
-                                         )
-    }
-    
-    if (rlang::quo_is_null(.group) && relative){
-        newRelabun <- paste0("Rel", rlang::as_name(.abundance), "BySample")
-        dx1 <- da1[[1]] %>% 
-               tidyr::unnest(cols=paste0(rlang::as_name(.abundance),"BySample")) %>% 
-               select(c("OTU", "Sample", as.symbol(newRelabun)))
-        othernm <- colnames(.data)[!colnames(.data) %in% c("OTU", "Sample", assaysvar)]
-        attr(.data, "assaysvar") <- c(assaysvar, newRelabun)
-        .data %<>% 
-              left_join(dx1, by=c("OTU", "Sample"), suffix=c("", ".y")) %>%
-              select(c("OTU", "Sample", assaysvar, newRelabun, othernm))
+    otu_col <- as.character(.data[["OTU"]])
+    smp_col <- as.character(.data[["Sample"]])
+    u_otu <- unique(otu_col)
+    u_smp <- unique(smp_col)
+    n_otu <- length(u_otu)
+    n_smp <- length(u_smp)
+    otu_idx <- match(otu_col, u_otu)
+    smp_idx <- match(smp_col, u_smp)
+    linear_idx <- otu_idx + (smp_idx - 1L) * n_otu
+    is_complete_grid <- (nrow(.data) == n_otu * n_smp) && !anyDuplicated(linear_idx)
+
+    if (is_complete_grid && (is.null(byID2) || all(byID2 %in% colnames(sampleda)))) {
+        mat <- matrix(0, nrow = n_otu, ncol = n_smp, dimnames = list(u_otu, u_smp))
+        mat[linear_idx] <- as.numeric(.data[[abun_nm]])
+        first_otu_rows <- match(u_otu, otu_col)
+        tax_map_df <- as.data.frame(.data[first_otu_rows, tax_cols, drop = FALSE], stringsAsFactors = FALSE)
+        sampleda_aligned <- sampleda[match(u_smp, sampleda$Sample), , drop = FALSE]
+
+        fast_res <- .cal_abundance_from_matrix(
+            mat = mat,
+            tax_map_df = tax_map_df,
+            sampleda_aligned = sampleda_aligned,
+            abun_nm = abun_nm,
+            byID2 = byID2,
+            relative = relative
+        )
+        da1 <- fast_res$da_list
+        otu_rel_mat <- fast_res$otu_rel_mat
+
+        if (rlang::quo_is_null(.group) && relative){
+            newRelabun <- paste0("Rel", abun_nm, "BySample")
+            othernm <- setdiff(colnames(.data), c("OTU", "Sample", assaysvar, newRelabun))
+            new_assaysvar <- unique(c(assaysvar, newRelabun))
+            rel_col <- as.numeric(otu_rel_mat[linear_idx])
+            orig_d <- .data
+            target_cls <- if (inherits(orig_d, "grouped_df_mpse")) "grouped_df_mpse" else "tbl_mpse"
+            .data[[newRelabun]] <- rel_col
+            .data <- add_attr.tbl_mpse(x1 = .data, x2 = orig_d, class = target_cls)
+            attr(.data, "assaysvar") <- new_assaysvar
+            .data <- .data %>% select(dplyr::all_of(c("OTU", "Sample", new_assaysvar, othernm)))
+            attr(.data, "assaysvar") <- new_assaysvar
+        }
+    } else {
+        dat <- tibble::as_tibble(.data)
+        if (!rlang::quo_is_null(.group)){
+            da1 <- lapply(
+                rlang::syms(tax_cols),
+                .internal_cal_feature_abun,
+                da = dat,
+                .abundance = .abundance,
+                byID = .group,
+                relative = relative,
+                sampleda = NULL
+            )
+        }else{
+            sampledat <- remove_MP_internal_res(x=sampleda)
+            da1 <- lapply(
+                rlang::syms(tax_cols),
+                .internal_cal_feature_abun,
+                da = dat,
+                .abundance = .abundance,
+                byID = as.symbol("Sample"),
+                relative = relative,
+                sampleda = sampledat
+            )
+        }
+        if (rlang::quo_is_null(.group) && relative){
+            newRelabun <- paste0("Rel", abun_nm, "BySample")
+            dx1 <- da1[[1]] %>% 
+                   tidyr::unnest(cols=dplyr::all_of(paste0(abun_nm,"BySample"))) %>% 
+                   select(dplyr::all_of(c("OTU", "Sample", newRelabun)))
+            othernm <- colnames(.data)[!colnames(.data) %in% c("OTU", "Sample", assaysvar)]
+            new_assaysvar <- unique(c(assaysvar, newRelabun))
+            attr(.data, "assaysvar") <- new_assaysvar
+            .data %<>% 
+                  left_join(dx1, by=c("OTU", "Sample"), suffix=c("", ".y")) %>%
+                  select(dplyr::all_of(c("OTU", "Sample", new_assaysvar, othernm)))
+        }
     }
     
     da1 %<>%
          dplyr::bind_rows() %>%
          drop_class("tbl_mpse") %>%
-         #nest_internal() %>%
          dplyr::rename(label="OTU")
 
     taxatree <- .data %>% attr("taxatree")
 
     if (!is.null(taxatree)){
         extranm <- intersect(colnames(da1), c(colnames(taxatree@data), colnames(taxatree@extraInfo)))
-        attr(.data, "taxatree") <- taxatree %>% 
-                                   tidytree::select(-c(extranm), keep.td=TRUE) %>% 
-                                   treeio::full_join(da1, by="label")
+        if (length(extranm) > 0L) {
+            taxatree <- taxatree %>% tidytree::select(-dplyr::all_of(extranm), keep.td=TRUE)
+        }
+        attr(.data, "taxatree") <- taxatree %>% treeio::full_join(da1, by="label")
     }else{
         .data %<>% left_join(da1, by=c("OTU"="label"))
     }
@@ -501,9 +695,10 @@ setMethod("mp_cal_abundance", signature(.data="MPSE"),
     if (!is.null(otutree)){
         dat2 <- da1 %>% dplyr::filter(!!as.symbol("label") %in% otutree@phylo$tip.label)
         extranm <- intersect(colnames(da1), c(colnames(otutree@data), colnames(otutree@extraInfo)))
-        attr(.data, "otutree") <- otutree %>% 
-            tidytree::select(-c(extranm), keep.td=TRUE) %>%
-            treeio::full_join(dat2, by="label")
+        if (length(extranm) > 0L) {
+            otutree <- otutree %>% tidytree::select(-dplyr::all_of(extranm), keep.td=TRUE)
+        }
+        attr(.data, "otutree") <- otutree %>% treeio::full_join(dat2, by="label")
     }
     
     if (action=="get"){
@@ -526,7 +721,7 @@ setMethod("mp_cal_abundance", signature(.data="MPSE"),
             if (length(samplevar)>1){
                 sampleda <- .data %>% 
                             ungroup() %>% 
-                            select(c("Sample", setdiff(samplevar, colnames(da1))))
+                            select(dplyr::all_of(c("Sample", setdiff(samplevar, colnames(da1)))))
                 da1 %<>% dplyr::left_join(sampleda, by="Sample", suffix=c("", ".y"))
             }
         }else{

@@ -125,31 +125,44 @@ ggdiffclade.data.frame <- function(obj, nodedf, factorName, size, layout="radial
          df[[tmp]] <- -log10(df[[size]])
          size <- tmp
       }
-      pointmapping <- aes_string(fill=factorName, size=size)
+      pointmapping <- ggplot2::aes(fill = .data[[factorName]], size = .data[[size]])
    }else{
-      pointmapping <- aes_(fill=as.formula(paste("~",factorName)))
+      pointmapping <- ggplot2::aes(fill = .data[[factorName]])
+   }
+
+   bg_filter <- if (removeUnknown) {
+       td_filter(is.na(!!sym(factorName)) | grepl('__un_', .data$label))
+   } else {
+       td_filter(is.na(!!sym(factorName)))
+   }
+   hi_filter <- if (removeUnknown) {
+       td_filter(!is.na(!!sym(factorName)) & !grepl('__un_', .data$label))
+   } else {
+       td_filter(!is.na(!!sym(factorName)))
    }
 
    p <- ggtree(df, layout = layout, size = linewd, color = bg.tree.color) +
         geom_point(
-           data = ifelse(removeUnknown, td_filter(is.na(!!sym(factorName)) | grepl('__un_', .data$label)),
-                    td_filter(is.na(!!sym(factorName)))
-                  ),
-           mapping = aes_(x = ~x, y = ~y),
+           data = bg_filter,
+           mapping = ggplot2::aes(x = .data[["x"]], y = .data[["y"]]),
            color = bg.point.color,
            fill = bg.point.fill,
            size = skpointsize,
            shape = 21,
-           stroke = bg.point.stroke,
+           stroke = bg.point.stroke
         ) +
         ggtree::geom_hilight(
            data = td_mutate(
                     extend = (offset.max + 1 - .data$nodeDepth) * 1,
-                    .f = ifelse(removeUnknown, td_filter(!is.na(!!sym(factorName)) & !grepl('__un_', .data$label)),
-                                td_filter(!is.na(!!sym(factorName))))
+                    .f = hi_filter
                   ),
-           mapping = aes_string(node = "node", fill = factorName, extend = "extend", color = factorName),
-           size = hilight.size,
+           mapping = ggplot2::aes(
+               node = !!rlang::sym("node"),
+               fill = !!sym(factorName),
+               extend = !!rlang::sym("extend"),
+               color = !!sym(factorName)
+           ),
+           linewidth = hilight.size,
            alpha = alpha,
            show.legend = FALSE
         )
@@ -161,14 +174,22 @@ ggdiffclade.data.frame <- function(obj, nodedf, factorName, size, layout="radial
    }
 
    if (nrow(flag.clade) > 0){
+       cladelab_filter <- if (reduce) {
+           td_filter(!is.na(!!sym(factorName)) & !.data$isTip & !grepl('__un_', .data$label))
+       } else {
+           td_filter(!is.na(!!sym(factorName)) & !.data$isTip)
+       }
        p <- p +
         ggtree::geom_cladelab(
            data = td_mutate(
                     offset = (offset.max + 1 - .data$nodeDepth) * 0.88,
-                    .f = ifelse(reduce, td_filter(!is.na(!!sym(factorName)) & !.data$isTip & !grepl('__un_', .data$label)),
-                                td_filter(!is.na(!!sym(factorName)) & !.data$isTip))
+                    .f = cladelab_filter
                   ),
-           mapping = aes_string(node = "node", label = "label", offset = "offset"),
+           mapping = ggplot2::aes(
+               node = !!rlang::sym("node"),
+               label = !!rlang::sym("label"),
+               offset = !!rlang::sym("offset")
+           ),
            geom = 'shadowtext',
            angle = "auto",
            horizontal = FALSE,
@@ -182,26 +203,27 @@ ggdiffclade.data.frame <- function(obj, nodedf, factorName, size, layout="radial
    p <- p + 
        ggnewscale::new_scale_color() +
        geom_point(
-           data = td_mutate(
-                    Label = paste0(letters[seq_len(length(.data$label))], ":", .data$label),
-                    .f = td_filter(!is.na(!!sym(factorName)) & .data$nodeDepth %in% annot.index),
-                  ),
-           mapping = aes_(x = 0, y = 0, color = ~.LABEL),
+           data = td_filter(!is.na(!!sym(factorName)) & .data$nodeDepth %in% annot.index),
+           mapping = ggplot2::aes(x = 0, y = 0, color = .data[[".LABEL"]]),
            size = 0, 
            stroke = 0
        ) + 
        geom_point( 
-           data = ifelse(removeUnknown, td_filter(!grepl("__un_", .data$label) & !is.na(!!sym(factorName))), td_filter(!is.na(!!sym(factorName)))),
+           data = hi_filter,
            mapping = pointmapping, 
            shape = 21, 
-           stroke = .1,
+           stroke = .1
        )
    if (!as.tiplab){
+       tip_repel_filter <- if (removeUnknown) {
+           td_filter(!is.na(!!sym(factorName)) & .data$isTip & !grepl("__un_", .data$label))
+       } else {
+           td_filter(!is.na(!!sym(factorName)) & .data$isTip)
+       }
        p <- p +
             ggrepel::geom_text_repel(
-               data = ifelse(removeUnknown, td_filter(!is.na(!!sym(factorName)) & .data$isTip & !grepl("__un_", .data$label)),
-                             td_filter(!is.na(!!sym(factorName)) & .data$isTip)),
-               mapping = aes_(x = ~x, y = ~y, label = ~label),
+               data = tip_repel_filter,
+               mapping = ggplot2::aes(x = .data[["x"]], y = .data[["y"]], label = .data[["label"]]),
                size = cladetext,
                min.segment.length = 0, 
                bg.colour = 'white'
@@ -209,8 +231,7 @@ ggdiffclade.data.frame <- function(obj, nodedf, factorName, size, layout="radial
    }else{
        p <- p +
             ggtree::geom_tiplab(
-               data = ifelse(removeUnknown, td_filter(!is.na(!!sym(factorName)) & !grepl("__un_", .data$label)),
-                        td_filter(!is.na(!!sym(factorName)))),
+               data = hi_filter,
                offset = 0.78,
                size = cladetext,
                geom = 'shadowtext',

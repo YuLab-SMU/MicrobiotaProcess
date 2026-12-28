@@ -37,36 +37,86 @@
 #' }
 setGeneric("get_alphaindex", function(obj, ...){standardGeneric("get_alphaindex")})
 
+.is_constant_depth <- function(totals) {
+    totals <- totals[!is.na(totals)]
+    if (length(totals) <= 1L) {
+        return(TRUE)
+    }
+    max(totals) == min(totals)
+}
+
+.needs_rarefy <- function(mat, mindepth = NULL, force = FALSE) {
+    if (isTRUE(force) || nrow(mat) == 0L || ncol(mat) == 0L) {
+        return(FALSE)
+    }
+    rs <- rowSums(mat, na.rm = TRUE)
+    if (is.null(mindepth) || length(mindepth) == 0L || is.na(mindepth)) {
+        return(!.is_constant_depth(rs))
+    }
+    (!.is_constant_depth(rs)) || any(rs > mindepth, na.rm = TRUE)
+}
+
 #' @aliases get_alphaindex,matrix
 #' @rdname get_alphaindex
 #' @importFrom vegan estimateR diversity specnumber
 #' @export
 setMethod("get_alphaindex", "matrix", function(obj, mindepth, sampleda, force=FALSE, ...){
-    #if (!identical(all.equal(obj, round(obj)),TRUE)){
-    #    stop("the data should be integer (counts)!")
-    #}
+    if (nrow(obj) == 0L || ncol(obj) == 0L) {
+        empty_alpha <- data.frame(
+            Observe = numeric(nrow(obj)),
+            Chao1 = numeric(nrow(obj)),
+            ACE = numeric(nrow(obj)),
+            Shannon = numeric(nrow(obj)),
+            Simpson = numeric(nrow(obj)),
+            Pielou = numeric(nrow(obj))
+        )
+        if (missing(sampleda)) sampleda <- NULL
+        return(new("alphasample", alpha = empty_alpha, sampleda = sampleda))
+    }
+    rs_init <- rowSums(obj, na.rm = TRUE)
     if (missing(mindepth) || is.null(mindepth)){
-        mindepth <- min(rowSums(obj))
+        mindepth <- min(rs_init)
     }
-    if (obj %>% rowSums %>% var != 0 && !force){
-        obj <- vegan::rrarefy(obj, mindepth)
+    if (.needs_rarefy(obj, mindepth = mindepth, force = force) && mindepth > 0){
+        if (ncol(obj) == 1L && nrow(obj) == 1L) {
+            obj <- matrix(min(obj[1L, 1L], mindepth), nrow = 1L, ncol = 1L, dimnames = dimnames(obj))
+        } else {
+            obj <- suppressWarnings(vegan::rrarefy(obj, mindepth))
+        }
     }
-    Shannon <- diversity(obj)
-    Simpson <- diversity(obj, index="simpson")
-    Pielou <- Shannon/log(specnumber(obj))
-    if (identical(all.equal(obj, round(obj)),TRUE)){
+    if (ncol(obj) == 1L) {
+        ## vegan::diversity drops 1-column matrix to scalar/vector cleanly when handled explicitly
+        pos_row <- obj[, 1L] > 0
+        Observe <- as.numeric(pos_row)
+        Shannon <- rep(0, nrow(obj))
+        Simpson <- rep(0, nrow(obj))
+        Pielou <- ifelse(Observe > 1, 0, NaN)
+        names(Observe) <- names(Shannon) <- names(Simpson) <- names(Pielou) <- rownames(obj)
+    } else {
+        Shannon <- diversity(obj)
+        Simpson <- diversity(obj, index="simpson")
+        Pielou <- Shannon/log(specnumber(obj))
+    }
+    if (identical(all.equal(as.numeric(obj), round(as.numeric(obj))), TRUE)){
         spn <- estimateR(obj)
-        Observe <- spn[1,]
-        Chao1 <- spn[2, ] 
-        ACE <- spn[4, ]
-        alpha <- data.frame(Observe=Observe, Chao1=Chao1, ACE=ACE, Shannon, Simpson, Pielou)
+        if (is.null(dim(spn))) {
+            Observe <- unname(spn[1L])
+            Chao1 <- unname(spn[2L])
+            ACE <- unname(spn[4L])
+        } else {
+            Observe <- spn[1L, ]
+            Chao1 <- spn[2L, ]
+            ACE <- spn[4L, ]
+        }
+        alpha <- data.frame(Observe=Observe, Chao1=Chao1, ACE=ACE, Shannon=Shannon, Simpson=Simpson, Pielou=Pielou)
     }else{
         message_wrap("Note: The Chao1 and ACE accept only integers (counts), but the input 
                      is not integer, so the two metrics cannot be calculated.")
-        Observe <- apply(obj, 1, function(x)sum(x>0))
-        Chao1 <- NULL
-        ACE <- NULL
-        alpha <- data.frame(Observe=Observe, Shannon, Simpson, Pielou)
+        Observe <- rowSums(obj > 0, na.rm = TRUE)
+        alpha <- data.frame(Observe=Observe, Shannon=Shannon, Simpson=Simpson, Pielou=Pielou)
+    }
+    if (!is.null(rownames(obj))) {
+        rownames(alpha) <- rownames(obj)
     }
     if (missing(sampleda)){
         sampleda <- NULL
@@ -81,7 +131,8 @@ setMethod("get_alphaindex", "matrix", function(obj, mindepth, sampleda, force=FA
 #' @rdname get_alphaindex
 #' @export
 setMethod("get_alphaindex", "data.frame", function(obj, ...){
-    obj <- obj[,colSums(obj)>0,drop=FALSE]
+    keep_cols <- colSums(obj, na.rm = TRUE) > 0
+    obj <- if (any(keep_cols)) obj[, keep_cols, drop=FALSE] else obj[, 0L, drop=FALSE]
     obj <- as.matrix(obj)
     alpha <- get_alphaindex(obj, ...)
     return(alpha)
@@ -91,22 +142,29 @@ setMethod("get_alphaindex", "data.frame", function(obj, ...){
 #' @rdname get_alphaindex
 #' @export
 setMethod("get_alphaindex", "integer", function(obj, ...){
-    obj <- obj[obj>0]
-    obj <- as.matrix(obj)
-    alpha <- get_alphaindex(obj, ...)
-    alpha <- alpha@alpha
-    return(alpha)
+    pos <- obj[!is.na(obj) & obj > 0L]
+    if (length(pos) == 0L) {
+        return(data.frame(Observe = 0, Chao1 = 0, ACE = 0, Shannon = 0, Simpson = 0, Pielou = 0))
+    }
+    obj_mat <- matrix(pos, nrow = 1L)
+    alpha <- get_alphaindex(obj_mat, ...)
+    return(alpha@alpha)
 })
 
 #' @aliases get_alphaindex,numeric
 #' @rdname get_alphaindex
 #' @export
 setMethod("get_alphaindex", "numeric",function(obj, ...){
-    obj <- obj[obj>0]
-    obj <- as.matrix(obj)
-    alpha <- get_alphaindex(obj, ...)
-    alpha <- alpha@alpha
-    return(alpha)
+    pos <- obj[!is.na(obj) & obj > 0]
+    if (length(pos) == 0L) {
+        if (identical(all.equal(as.numeric(obj), round(as.numeric(obj))), TRUE)) {
+            return(data.frame(Observe = 0, Chao1 = 0, ACE = 0, Shannon = 0, Simpson = 0, Pielou = 0))
+        }
+        return(data.frame(Observe = 0, Shannon = 0, Simpson = 0, Pielou = 0))
+    }
+    obj_mat <- matrix(pos, nrow = 1L)
+    alpha <- get_alphaindex(obj_mat, ...)
+    return(alpha@alpha)
 })
 
 #' @aliases get_alphaindex,phyloseq
@@ -262,7 +320,7 @@ setMethod("mp_cal_alpha", signature(.data="MPSE"),
     if (action=="get"){
         samplevar <- attr(.data, "samplevar")
         alphada@sampleda <- .data %>% 
-                            select(samplevar) %>% 
+                            select(dplyr::all_of(samplevar)) %>% 
                             column_to_rownames(var="Sample")
         return(alphada)
     }
@@ -425,12 +483,10 @@ valid_rare <- function(.data, ...){
 
 valid_rare.MPSE <- function(.data, .abundance=NULL){
     assaysvar <- names(.data@assays)
-    #.abundance <- ifelse(is.null(.abundance), "RareAbundance", .abundance)
     .abundance <- rlang::as_name(.abundance)
     if (.abundance %in% assaysvar){
-        flag <- SummarizedExperiment::assay(.data, .abundance) %>% colSums() %>% var() == 0
-        return(flag)
-        #return(TRUE)
+        totals <- colSums(SummarizedExperiment::assay(.data, .abundance), na.rm = TRUE)
+        return(.is_constant_depth(totals))
     }else{
         return(FALSE)
     }
@@ -439,14 +495,14 @@ valid_rare.MPSE <- function(.data, .abundance=NULL){
 .internal_valid_rare <- function(.data, .abundance=NULL){
     assaysvar <- attr(.data, "assaysvar")
     .abundance <- rlang::as_name(.abundance)
-    #.abundance <- ifelse(is.null(.abundance), "RareAbundance", .abundance)
     if (.abundance %in% assaysvar){
-        flag <- .data %>%
-            group_by(!!as.symbol("Sample")) %>%
-            dplyr::summarize(Total=sum(!!as.symbol(.abundance))) %>%
-            select("Total") %>% unlist() %>% var == 0
-        return(flag)
-        #return(TRUE)
+        vals <- as.numeric(.data[[.abundance]])
+        smps <- as.character(.data[["Sample"]])
+        if (length(vals) == 0L) {
+            return(TRUE)
+        }
+        totals <- as.numeric(rowsum(vals, group = smps, reorder = FALSE, na.rm = TRUE))
+        return(.is_constant_depth(totals))
     }else{
         return(FALSE)
     }

@@ -25,9 +25,9 @@ setGeneric("get_NRI_NTI", function(obj, ...){standardGeneric("get_NRI_NTI")})
 setMethod("get_NRI_NTI", "matrix", function(obj, mindepth, sampleda, tree, metric=c('PAE', 'NRI', 'NTI', 'PD', 'HAED', 'EAED', 'IAC', 'all'),
                                             abundance.weighted=FALSE, force=FALSE, seed=123, ...){
     if (missing(mindepth) || is.null(mindepth)){
-           mindepth <- min(rowSums(obj))
+           mindepth <- min(rowSums(obj, na.rm = TRUE))
     }
-    if (obj %>% rowSums %>% var != 0 && !force){
+    if (.needs_rarefy(obj, mindepth = mindepth, force = force) && mindepth > 0){
         obj <- vegan::rrarefy(obj, mindepth)
     }
     metric %<>% match.arg(c('NRI', 'NTI', 'PD', 'PAE', 'HAED', 'EAED', 'IAC', 'all'))

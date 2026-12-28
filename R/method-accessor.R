@@ -402,7 +402,7 @@ setMethod("mp_extract_sample", signature(x="MPSE"), function(x, ...){
 samplevar <- x %>% attr("samplevar")
 da <- x %>%
     dplyr::ungroup() %>%
-    select(samplevar) %>%
+    select(dplyr::all_of(samplevar)) %>%
     distinct()
 return(da)
 }
@@ -410,7 +410,9 @@ return(da)
 modify_AsIs_list <- function(x, ...){
 nms <- lapply(x, function(x)inherits(x, "AsIs") && typeof(x)=="list")
 nms <- names(nms[unlist(nms)])
-x %<>% dplyr::mutate_at(dplyr::vars(nms), ~unclass(.))
+    if (length(nms) > 0L) {
+        x %<>% dplyr::mutate(dplyr::across(dplyr::all_of(nms), ~unclass(.)))
+    }
 x
 }
 
@@ -454,9 +456,9 @@ setMethod("mp_extract_feature", signature(x="MPSE"), function(x, addtaxa=FALSE, 
                 taxatree_to_tb() #%>%
                 #tibble::as_tibble(rownames=tip.level)
         if (!addtaxa){
-            trda %<>% dplyr::select(-taxanm)
+            trda %<>% dplyr::select(-dplyr::all_of(taxanm))
         }
-        trda %<>% dplyr::select(setdiff(colnames(trda), colnames(da))) %>%
+        trda %<>% dplyr::select(dplyr::all_of(setdiff(colnames(trda), colnames(da)))) %>%
             tibble::as_tibble(rownames=tip.level)
         da %<>% dplyr::left_join(trda, by=c("OTU"=tip.level)) 
                 
@@ -470,7 +472,7 @@ setMethod("mp_extract_feature", signature(x="MPSE"), function(x, addtaxa=FALSE, 
     taxatree <- x %>% attr("taxatree")
     da <- x %>%
         dplyr::ungroup() %>%
-        select(c("OTU", otumetavar)) %>%
+        select(dplyr::all_of(c("OTU", otumetavar))) %>%
         distinct()
     if (!is.null(taxatree)){
         tip.level <- taxatree %>%
@@ -485,7 +487,7 @@ setMethod("mp_extract_feature", signature(x="MPSE"), function(x, addtaxa=FALSE, 
                 taxatree_to_tb() %>%
                 tibble::as_tibble(rownames = tip.level)
         if (!addtaxa){
-            trda %<>% dplyr::select(-taxanm)
+            trda %<>% dplyr::select(-dplyr::all_of(taxanm))
         }
         da %<>% dplyr::left_join(trda, by=c("OTU"= tip.level))
     }
@@ -601,7 +603,7 @@ setGeneric("mp_extract_abundance", function(x, taxa.class="all", topn=NULL, rmun
     if (taxa.class!="all"){
         AbundBy <- colnames(da)[vapply(da, is.list, logical(1))]
         AbundBy <- AbundBy[grepl(paste0(assaysvar, collapse = "|"), AbundBy)]
-        dat <- da %>% tidyr::unnest(cols=AbundBy[1])
+        dat <- da %>% tidyr::unnest(cols=dplyr::all_of(AbundBy[1]))
         clnm <- colnames(dat)[vapply(dat, is.numeric, logical(1))]
         if (rmun){
             dat %<>% dplyr::mutate(label=ifelse(grepl("__un_", .data$label), "Others", .data$label))
@@ -622,8 +624,8 @@ setGeneric("mp_extract_abundance", function(x, taxa.class="all", topn=NULL, rmun
         dtf <- list()
         for (i in AbundBy){
             df <- da %>% 
-                  select(c("label", "nodeClass", i)) %>%
-                  tidyr::unnest(cols=i)
+                  select(dplyr::all_of(c("label", "nodeClass", i))) %>%
+                  tidyr::unnest(cols=dplyr::all_of(i))
             nms <- colnames(df)
             abunnm <- nms[vapply(df, is.numeric, logical(1))]
             gpnm <- nms[!nms %in% c("label", "nodeClass", abunnm)]
@@ -643,7 +645,7 @@ setGeneric("mp_extract_abundance", function(x, taxa.class="all", topn=NULL, rmun
                    distinct() 
             dtf[[i]] <- dplyr::bind_rows(df1, df2) %>%
                   dplyr::mutate(label=factor(.data$label, levels=c(keeplabel, "Others"))) %>%
-                  tidyr::nest(!!i:=nms[!nms %in% c("label", "nodeClass")])
+                  tidyr::nest(!!i:=dplyr::all_of(nms[!nms %in% c("label", "nodeClass")]))
     
         }
         da <- dtf %>% purrr::reduce(left_join, by=c("label", "nodeClass"))
@@ -681,8 +683,7 @@ setMethod("mp_extract_abundance", signature(x="grouped_df_mpse"), .internal_extr
               dplyr::pull(.data$nodeClass) %>% unique
     taxada <- taxatree_to_tb(taxatree) %>%
               tibble::as_tibble(rownames = "OTU") %>%
-              dplyr::select(c("OTU", taxanm)) #%>%
-              #tibble::column_to_rownames(var="OTU")
+              dplyr::select(dplyr::all_of(c("OTU", taxanm)))
     return(taxada)
 
 }
@@ -781,7 +782,7 @@ setGeneric("mp_extract_dist", function(x, distmethod, type='sample', .group=NULL
     
     if (rlang::quo_is_null(.group)){
         distobj <- data %>%
-                select(c(prefix, distmethod)) %>%
+                select(dplyr::all_of(c(prefix, distmethod))) %>%
                 distinct() %>%
                 tidyr::unnest() %>%
                 suppressWarnings() %>%
@@ -792,15 +793,15 @@ setGeneric("mp_extract_dist", function(x, distmethod, type='sample', .group=NULL
     }else{
         group.y <- paste0(rlang::as_name(.group), ".tmp") %>% as.symbol()
         dist.tb <- data %>%
-                   dplyr::select(c(prefix, distmethod, !!.group)) %>%
-                   tidyr::unnest(cols=distmethod) %>%
+                   dplyr::select(dplyr::all_of(c(prefix, distmethod)), !!.group) %>%
+                   tidyr::unnest(cols=dplyr::all_of(distmethod)) %>%
                    dplyr::mutate(dplyr::across(!!.group, 
                                                ~.x[match(!!as.symbol(distname), !!as.symbol(prefix))], 
                                                .names=rlang::as_name(group.y))) %>% 
                    dplyr::rowwise() %>% 
                    dplyr::mutate(GroupsComparison=paste0(sort(c(!!.group, !!group.y)),collapse="-vs-")) %>%
                    dplyr::filter(!!rlang::sym(prefix) != !!as.symbol(distname)) %>%
-                   dplyr::select(c(prefix, distmethod, "GroupsComparison", distname))
+                   dplyr::select(dplyr::all_of(c(prefix, distmethod, "GroupsComparison", as.character(distname))))
         return(dist.tb)
     }
 }

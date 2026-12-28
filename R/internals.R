@@ -1,19 +1,24 @@
 .dist_to_df <- function(x){
     nms <- attr(x, 'Labels')
-    res <- mapply(.generate.paris, x = rep(list(nms), length(nms)), 
-           y = nms, SIMPLIFY = FALSE) %>% do.call('rbind', .) 
-    res$d <- as.numeric(x)
-    res <- rbind(data.frame(x=nms, y=nms, d=0), res)
+    n <- length(nms)
+    if (n == 0L) {
+        return(data.frame(x = character(0), y = character(0), d = numeric(0), stringsAsFactors = FALSE))
+    }
+    if (n > 1L) {
+        len_each <- seq.int(n - 1L, 1L, by = -1L)
+        col_idx <- rep.int(seq_len(n - 1L), times = len_each)
+        row_idx <- sequence(len_each, from = seq.int(2L, n))
+        all_x <- c(nms, nms[col_idx])
+        all_y <- c(nms, nms[row_idx])
+        all_d <- c(rep.int(0, n), as.numeric(x))
+    } else {
+        all_x <- nms
+        all_y <- nms
+        all_d <- 0
+    }
+    res <- data.frame(x = all_x, y = all_y, d = all_d, stringsAsFactors = FALSE)
     res %<>% dplyr::arrange(!!rlang::sym("x"))
     return(res)
-}
-
-.generate.paris <- function(x, y){
-    x <- x[-seq_len(which(x == y))]
-    if (length(x)>0){
-        d <- data.frame(x=y, y=x)
-        return(d)
-    }
 }
 
 .df_to_dist <- function(x, diag = FALSE, upper = FALSE){

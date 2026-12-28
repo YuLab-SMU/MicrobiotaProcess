@@ -80,36 +80,63 @@ newtaxname <- function(x, y){
 #' @keywords internal
 filltaxname <- function(taxdf, type="species"){
     tmprownames <- rownames(taxdf)
-    indexmark <- apply(taxdf, 2, function(x){nchar(x, keepNA = TRUE)})<=4
-    taxdf[indexmark] <- NA
-    if (any(is.na(taxdf[,1]))){
-        if (type == "species"){
-            prefix <- "k__"
-        }else{
-            prefix <- "d1__"
-        }
-        taxdf[is.na(taxdf[,1]), 1] <- paste0(prefix, "Unknown")
-    }    
-    indextmp <- apply(is.na(taxdf), 1, which)
-    if(length(indextmp)==0){
-        taxdf <- data.frame(taxdf, check.names=FALSE)
-        return(taxdf)
+    tmpcolnames <- colnames(taxdf)
+    mat <- as.matrix(taxdf)
+    storage.mode(mat) <- "character"
+    nc <- ncol(mat)
+    nr <- nrow(mat)
+    if (nr == 0L || nc == 0L) {
+        out <- data.frame(mat, check.names = FALSE, stringsAsFactors = FALSE)
+        rownames(out) <- tmprownames
+        colnames(out) <- tmpcolnames
+        return(out)
     }
-    taxdf <- apply(taxdf, 1, na.locf)
-    taxdf <- lapply(seq_len(ncol(taxdf)), function(i) taxdf[,i])
-    taxdf <- data.frame(t(mapply(newtaxname, taxdf, indextmp)), 
-                        stringsAsFactors=FALSE)
-    rownames(taxdf) <- tmprownames
-    return(taxdf)
+
+    lvl_chars <- if (type != "species" || nc >= 9L) {
+        paste0("d", seq_len(nc))
+    } else {
+        taxlevelchar[seq_len(nc)]
+    }
+
+    bad_len <- is.na(mat) | (nchar(mat, keepNA = TRUE) <= 4L)
+    mat[bad_len] <- NA_character_
+
+    if (anyNA(mat[, 1L])) {
+        prefix <- if (type == "species") "k__" else "d1__"
+        mat[is.na(mat[, 1L]), 1L] <- paste0(prefix, "Unknown")
+    }
+
+    is_missing <- is.na(mat)
+    if (!any(is_missing)) {
+        out <- data.frame(mat, check.names = FALSE, stringsAsFactors = FALSE)
+        rownames(out) <- tmprownames
+        colnames(out) <- tmpcolnames
+        return(out)
+    }
+
+    if (nc >= 2L) {
+        for (j in 2L:nc) {
+            miss_j <- is_missing[, j]
+            if (any(miss_j)) {
+                mat[miss_j, j] <- mat[miss_j, j - 1L]
+            }
+        }
+        for (j in 2L:nc) {
+            miss_j <- is_missing[, j]
+            if (any(miss_j)) {
+                mat[miss_j, j] <- paste(lvl_chars[j], mat[miss_j, j], sep = "__un_")
+            }
+        }
+    }
+
+    out <- data.frame(mat, check.names = FALSE, stringsAsFactors = FALSE)
+    rownames(out) <- tmprownames
+    colnames(out) <- tmpcolnames
+    return(out)
 }
 
 #' @keywords internal
-addtaxlevel <- function(taxdf, taxlevelchar){#, type="species"){
-    #if (type != "species"){
-    #    taxlevelchar <- paste0("d", seq_len(ncol(taxdf)))
-    #}else{
-    #    taxlevelchar <- taxlevelchar[seq_len(ncol(taxdf))]
-    #}
+addtaxlevel <- function(taxdf, taxlevelchar){
     taxlevelchar <- taxlevelchar[seq_len(length(taxdf))]
     paste(taxlevelchar, taxdf, sep="__")
 }
@@ -117,39 +144,39 @@ addtaxlevel <- function(taxdf, taxlevelchar){#, type="species"){
 #' @importFrom tibble column_to_rownames
 #' @keywords internal
 fillNAtax <- function(taxdf, type="species"){
-    #taxdf <- remove_unclassfied(taxdf)
     taxdf <- remove_na_taxonomy_rank(taxdf)
-    if (type!="species" || ncol(taxdf) >= 9){
-        #assign("taxlevelchar", paste0("d", seq_len(ncol(taxdf))), envir = .GlobalEnv)
-        taxlevelchar <- paste0('d', seq_len(ncol(taxdf)))
-    }else{
-        #assign("taxlevelchar", c("k", "p", "c", "o", "f", "g", "s", "st"), envir = .GlobalEnv)
-        taxlevelchar <- c("k", "p", "c", "o", "f", "g", "s", "st")
+    nc <- ncol(taxdf)
+    if (nc == 0L || nrow(taxdf) == 0L) {
+        taxdf <- data.frame(taxdf, check.names = FALSE, stringsAsFactors = FALSE)
+        attr(taxdf, "fillNAtax") <- TRUE
+        return(taxdf)
     }
-#    if (any(is.na(taxdf[,1]))){
-#        if (type == "species"){
-#            prefix <- "k__"
-#        }else{
-#            prefix <- "d1__"
-#        }
-#        taxdf[is.na(taxdf[,1]), 1] <- paste0(prefix, "Unknown")
-#    }
-    if (!(grepl("^k__", taxdf[1, 1], ignore.case = TRUE) || 
-          grepl("^d1__", taxdf[1, 1], ignore.case = TRUE) || 
-          grepl("^d__", taxdf[1, 1], ignore.case = TRUE)
-           )
-    ){
-    	tmprownames <- rownames(taxdf)
-    	tmpcolnames <- colnames(taxdf)
-        taxdf <- t(apply(taxdf, 1, as.character))
-        taxdf[is.na(taxdf)] <- ""
-        taxdf <- data.frame(t(apply(taxdf, 1, addtaxlevel, taxlevelchar)),
-                            stringsAsFactors=FALSE)
-    	rownames(taxdf) <- tmprownames
-    	colnames(taxdf) <- tmpcolnames
+    lvl_chars <- if (type != "species" || nc >= 9L){
+        paste0('d', seq_len(nc))
+    }else{
+        c("k", "p", "c", "o", "f", "g", "s", "st")[seq_len(nc)]
+    }
+    first_val <- as.character(taxdf[1L, 1L])
+    has_prefix <- !is.na(first_val) && (
+        grepl("^k__", first_val, ignore.case = TRUE) ||
+        grepl("^d1__", first_val, ignore.case = TRUE) ||
+        grepl("^d__", first_val, ignore.case = TRUE)
+    )
+    if (!has_prefix){
+        tmprownames <- rownames(taxdf)
+        tmpcolnames <- colnames(taxdf)
+        mat <- as.matrix(taxdf)
+        storage.mode(mat) <- "character"
+        mat[is.na(mat)] <- ""
+        for (j in seq_len(nc)) {
+            mat[, j] <- paste(lvl_chars[j], mat[, j], sep = "__")
+        }
+        taxdf <- data.frame(mat, check.names = FALSE, stringsAsFactors = FALSE)
+        rownames(taxdf) <- tmprownames
+        colnames(taxdf) <- tmpcolnames
     }
     taxdf <- filltaxname(taxdf, type = type)
-    taxdf <- repduplicatedtaxcheck(taxdf) #%>% column_to_rownames(var="rowname")
+    taxdf <- repduplicatedtaxcheck(taxdf)
     attr(taxdf, "fillNAtax") <- TRUE 
     return(taxdf)
 }
@@ -171,32 +198,56 @@ grepl.data.frame <- function(pattern, x, ...){
     y
 }
 
+.disambiguate_tax_cols <- function(df, start_col = 2L) {
+    nc <- ncol(df)
+    if (nc < start_col || nrow(df) <= 1L) {
+        return(list(data = df, changed = FALSE))
+    }
+    any_changed <- FALSE
+    for (i in seq.int(nc, start_col, by = -1L)) {
+        child <- as.character(df[[i]])
+        parent <- as.character(df[[i - 1L]])
+        pair_key <- paste(child, parent, sep = "\r")
+        uniq_mask <- !duplicated(pair_key)
+        u_child <- child[uniq_mask]
+        dup_children <- unique(u_child[duplicated(u_child)])
+        if (length(dup_children) > 0L) {
+            hit <- child %in% dup_children
+            df[[i]][hit] <- paste(child[hit], parent[hit], sep = "_")
+            any_changed <- TRUE
+        }
+    }
+    list(data = df, changed = any_changed)
+}
 
 #' @importFrom magrittr %>%
 #' @importFrom tibble rownames_to_column column_to_rownames
 #' @keywords internal
 duplicatedtaxcheck <- function(taxdf){
-    if (ncol(taxdf)==1){return(taxdf)}
+    if (ncol(taxdf) <= 1L){
+        return(taxdf)
+    }
     taxdf <- taxdf %>% rownames_to_column()
-    for (i in ncol(taxdf):3){
-    	tmp <- split(taxdf,taxdf[,i])
-    	for (j in seq_len(length(tmp))){
-    		flag <- length(unique(as.vector(tmp[[j]][,i-1])))
-    		if (flag > 1){
-    			tmp[[j]][,i] <- paste(tmp[[j]][,i],tmp[[j]][,i-1],sep="_")
-    		}
-    	}
-    	taxdf <- do.call("rbind",c(tmp, make.row.names=FALSE)) 
+    if (ncol(taxdf) >= 3L) {
+        taxdf <- .disambiguate_tax_cols(taxdf, start_col = 3L)$data
     }
     return(taxdf)
 }
 
 #' @keywords internal
 repduplicatedtaxcheck <- function(taxdf){
-    for (i in seq_len(7)){
-    	taxdf <- duplicatedtaxcheck(taxdf) %>% 
-		column_to_rownames(var="rowname")
+    if (ncol(taxdf) <= 1L || nrow(taxdf) <= 1L) {
+        return(taxdf)
     }
+    rn <- rownames(taxdf)
+    for (iter in seq_len(7L)) {
+        res <- .disambiguate_tax_cols(taxdf, start_col = 2L)
+        taxdf <- res$data
+        if (!res$changed) {
+            break
+        }
+    }
+    rownames(taxdf) <- rn
     return(taxdf)
 }
 
