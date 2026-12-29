@@ -1,3 +1,7 @@
+# MicrobiotaProcess 1.27.1
+
++ fix `ggrarecurve()` / `mp_cal_rarecurve()` on single-OTU and zero-count samples (#117), support degree-2 singleton and polytomy trees in `mp_balance_clade()` (#126), preserve `grouped_df_mpse` class in `mp_cal_abundance()`, fix `removeUnknown` filtering in `ggdiffclade()`, and vectorize `mp_cal_abundance()`, `mp_balance_clade()`, `fillNAtax()`, and `get_count()` (2026-12-29, Tue, #117, #126, #137)
+
 # MicrobiotaProcess 1.27.0
 
 + Bioconductor 3.24 released, and Bioconductor 3.25 (devel) bump. (2026-11-25, Wed)

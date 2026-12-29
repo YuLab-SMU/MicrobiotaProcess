@@ -174,7 +174,7 @@ ggdiffclade.data.frame <- function(obj, nodedf, factorName, size, layout="radial
    }
 
    if (nrow(flag.clade) > 0){
-       cladelab_filter <- if (reduce) {
+       cladelab_filter <- if (removeUnknown || reduce) {
            td_filter(!is.na(!!sym(factorName)) & !.data$isTip & !grepl('__un_', .data$label))
        } else {
            td_filter(!is.na(!!sym(factorName)) & !.data$isTip)
@@ -264,11 +264,6 @@ ggdiffclade.diffAnalysisClass <- function(obj, size, removeUnknown=TRUE, ...){
         removeUnknown <- params$removeUnkown
     }
     taxda <- obj@taxda
-    #secondvars <- get_second_true_var(obj)
-    #nodedfres <- merge(obj@kwres, secondvars, by.x="f", by.y="f") %>% 
-    #			select(-c("gfc", "Freq"))
-    #nodedfres <- nodedfres[as.vector(nodedfres$f)%in%as.vector(obj@mlres$f),]
-    #nodedfres <- merge(nodedfres, obj@mlres$f, by.x="f", by.y="f")
     nodedfres <- as.data.frame(obj)
     classname <- extract_args(obj, "classgroup")
     if (missing(size)){
@@ -285,6 +280,7 @@ ggdiffclade.diffAnalysisClass <- function(obj, size, removeUnknown=TRUE, ...){
     			     factorName=classname,
                      size = size,
                      type=extract_args(obj, "type"),
+                     removeUnknown = removeUnknown,
     			     ...)
     return(p)
 }
@@ -295,7 +291,7 @@ get_node <- function(treedata, nodedf){
     if (!"node" %in% colnames(nodedf)){
     	nodedf$node <- nodelist
     }else{
-    	nodedf %>% rename(nodetmp=.data$node)
+    	nodedf <- nodedf %>% rename(nodetmp=.data$node)
     	nodedf$node <- nodelist
     }
     return(nodedf)
