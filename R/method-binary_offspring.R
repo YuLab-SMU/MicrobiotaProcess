@@ -208,13 +208,17 @@ setGeneric("mp_balance_clade",
     s_aligned <- tibble::as_tibble(sample.da[match(sample_names, sample.da$Sample), , drop = FALSE])
     extra_s_cols <- as.list(s_aligned[setdiff(colnames(s_aligned), "Sample")])
     n_smp <- length(sample_names)
-    nested_bal <- lapply(seq_len(ncol(inode.balance)), function(k) {
-        cols_k <- c(
-            list(Sample = sample_names),
-            stats::setNames(list(as.numeric(inode.balance[, k])), index.name),
-            extra_s_cols
-        )
-        tibble::new_tibble(cols_k, nrow = n_smp)
+    bal_un <- unname(inode.balance)
+    proto_bal_cols <- c(
+        list(Sample = sample_names),
+        stats::setNames(list(numeric(n_smp)), index.name),
+        extra_s_cols
+    )
+    proto_bal_tbl <- tibble::new_tibble(proto_bal_cols, nrow = n_smp)
+    nested_bal <- lapply(seq_len(ncol(bal_un)), function(k) {
+        tk <- proto_bal_tbl
+        tk[[2L]] <- bal_un[, k]
+        tk
     })
     inode.balance <- tibble::tibble(
         node = as.integer(colnames(inode.balance)),
@@ -314,7 +318,7 @@ geometric.mean <- function(x, pseudonum = 0, na.rm = TRUE, nozero=FALSE){
     return(y)
 }
 
-## O(N) single-pass postorder dynamic programming for binary descendant tip sets
+## O(N) single-pass postorder dynamic programming for binary descendant tip sets & additive aggregations
 .build_binary_postorder_struct <- function(tree, inodes) {
     n_tip <- length(tree$tip.label)
     max_node <- max(tree$edge)
@@ -326,14 +330,19 @@ geometric.mean <- function(x, pseudonum = 0, na.rm = TRUE, nozero=FALSE){
     children_of[as.integer(names(split_ch))] <- split_ch
 
     desc_tips <- vector("list", max_node)
+    node_cnt <- integer(max_node)
     for (t_id in seq_len(n_tip)) {
         desc_tips[[t_id]] <- t_id
+        node_cnt[t_id] <- 1L
     }
     post_idx <- ape::reorder.phylo(tree, order = "postorder", index.only = TRUE)
     post_parents <- unique(edge_p[post_idx])
     for (p_id in post_parents) {
         ch <- children_of[[p_id]]
-        desc_tips[[p_id]] <- unlist(desc_tips[ch], use.names = FALSE)
+        c1 <- ch[1L]
+        c2 <- ch[2L]
+        desc_tips[[p_id]] <- c(desc_tips[[c1]], desc_tips[[c2]])
+        node_cnt[p_id] <- node_cnt[c1] + node_cnt[c2]
     }
 
     k_len <- length(inodes)
@@ -348,19 +357,22 @@ geometric.mean <- function(x, pseudonum = 0, na.rm = TRUE, nozero=FALSE){
         ch <- children_of[[nd]]
         ch1 <- ch[1L]
         ch2 <- ch[2L]
-        t_down <- desc_tips[[ch1]]
-        t_up <- desc_tips[[ch2]]
         ch1_vec[k] <- ch1
         ch2_vec[k] <- ch2
-        down_tips[[k]] <- t_down
-        up_tips[[k]] <- t_up
-        n1 <- length(t_down)
-        n2 <- length(t_up)
+        down_tips[[k]] <- desc_tips[[ch1]]
+        up_tips[[k]] <- desc_tips[[ch2]]
+        n1 <- node_cnt[ch1]
+        n2 <- node_cnt[ch2]
         weights[k] <- sqrt((n1 * n2) / (n1 + n2))
     }
 
     list(
         tip_labels = tree$tip.label,
+        n_tip = n_tip,
+        max_node = max_node,
+        children_of = children_of,
+        post_parents = post_parents,
+        node_cnt = node_cnt,
         inodes = inodes,
         ch1 = ch1_vec,
         ch2 = ch2_vec,
@@ -379,6 +391,15 @@ geometric.mean <- function(x, pseudonum = 0, na.rm = TRUE, nozero=FALSE){
     up_tips <- b_struct$up_tips
     k_len <- length(inodes)
 
+    proto_off <- tibble::new_tibble(
+        list(
+            Clade = c("down", "up"),
+            Children = c(0L, 0L),
+            offspringTiplabel = list(character(0), character(0)),
+            pseudolabel = c("", "")
+        ),
+        nrow = 2L
+    )
     offspring_list <- vector("list", k_len)
     for (k in seq_len(k_len)) {
         nd <- inodes[k]
@@ -389,15 +410,11 @@ geometric.mean <- function(x, pseudonum = 0, na.rm = TRUE, nozero=FALSE){
             paste0(lbl_down, collapse = ";"), "/",
             paste0(lbl_up, collapse = ";")
         )
-        offspring_list[[k]] <- tibble::new_tibble(
-            list(
-                Clade = c("down", "up"),
-                Children = c(ch1[k], ch2[k]),
-                offspringTiplabel = list(lbl_down, lbl_up),
-                pseudolabel = c(pseudo, pseudo)
-            ),
-            nrow = 2L
-        )
+        tk <- proto_off
+        tk[[2L]] <- c(ch1[k], ch2[k])
+        tk[[3L]] <- list(lbl_down, lbl_up)
+        tk[[4L]] <- c(pseudo, pseudo)
+        offspring_list[[k]] <- tk
     }
     tibble::tibble(
         node = as.integer(inodes),
@@ -411,54 +428,46 @@ geometric.mean <- function(x, pseudonum = 0, na.rm = TRUE, nozero=FALSE){
     down_tips <- b_struct$down_tips
     up_tips <- b_struct$up_tips
     weights <- b_struct$weights
+    ch1 <- b_struct$ch1
+    ch2 <- b_struct$ch2
+    node_cnt <- b_struct$node_cnt
 
     x <- x[match(tip_labels, rownames(x)), , drop = FALSE]
-    n_tip <- nrow(x)
-    n_smp <- ncol(x)
+    smp_names <- colnames(x)
+    x_un <- unname(x)
+    n_tip <- nrow(x_un)
+    n_smp <- ncol(x_un)
     n_in <- length(inodes)
 
-    has_nonpos_or_na <- anyNA(x) || any(x <= 0)
+    has_nonpos_or_na <- anyNA(x_un) || any(x_un <= 0)
 
-    if (fun == "geometric.mean" && !has_nonpos_or_na) {
-        len_down <- lengths(down_tips)
-        len_up <- lengths(up_tips)
-        i_idx <- c(unlist(down_tips, use.names = FALSE), unlist(up_tips, use.names = FALSE))
-        j_idx <- c(rep.int(seq_len(n_in), len_down), rep.int(seq_len(n_in), len_up))
-        v_val <- c(
-            rep.int(weights / len_down, len_down),
-            rep.int(-weights / len_up, len_up)
-        )
-        W <- Matrix::sparseMatrix(i = i_idx, j = j_idx, x = v_val, dims = c(n_tip, n_in))
-        res <- as.matrix(Matrix::crossprod(log(x), W))
-    } else if (fun == "mean" && !has_nonpos_or_na) {
-        len_down <- lengths(down_tips)
-        len_up <- lengths(up_tips)
-        W_down <- Matrix::sparseMatrix(
-            i = unlist(down_tips, use.names = FALSE),
-            j = rep.int(seq_len(n_in), len_down),
-            x = rep.int(1 / len_down, len_down),
-            dims = c(n_tip, n_in)
-        )
-        W_up <- Matrix::sparseMatrix(
-            i = unlist(up_tips, use.names = FALSE),
-            j = rep.int(seq_len(n_in), len_up),
-            x = rep.int(1 / len_up, len_up),
-            dims = c(n_tip, n_in)
-        )
-        m_down <- as.matrix(Matrix::crossprod(x, W_down))
-        m_up <- as.matrix(Matrix::crossprod(x, W_up))
-        res <- sweep(log(m_down / m_up), 2L, weights, "*")
+    if ((fun == "geometric.mean" || fun == "mean") && !has_nonpos_or_na) {
+        ## True O(N * S) bottom-up postorder dynamic programming across any tree topology
+        node_sum <- matrix(0, nrow = b_struct$max_node, ncol = n_smp)
+        node_sum[seq_len(n_tip), ] <- if (fun == "geometric.mean") log(x_un) else x_un
+        children_of <- b_struct$children_of
+        for (p_id in b_struct$post_parents) {
+            ch <- children_of[[p_id]]
+            node_sum[p_id, ] <- node_sum[ch[1L], ] + node_sum[ch[2L], ]
+        }
+        mean_down <- node_sum[ch1, , drop = FALSE] / node_cnt[ch1]
+        mean_up <- node_sum[ch2, , drop = FALSE] / node_cnt[ch2]
+        if (fun == "geometric.mean") {
+            res <- t((mean_down - mean_up) * weights)
+        } else {
+            res <- t(log(mean_down / mean_up) * weights)
+        }
     } else if (fun == "median" && !has_nonpos_or_na) {
         col_med <- function(mat_sub) {
             nr <- nrow(mat_sub)
-            if (nr == 1L) return(as.numeric(mat_sub[1L, ]))
+            if (nr == 1L) return(mat_sub[1L, ])
             if (nr == 2L) return(0.5 * (mat_sub[1L, ] + mat_sub[2L, ]))
             apply(mat_sub, 2L, stats::median)
         }
         res <- matrix(0, nrow = n_smp, ncol = n_in)
         for (k in seq_len(n_in)) {
-            md_down <- col_med(x[down_tips[[k]], , drop = FALSE])
-            md_up <- col_med(x[up_tips[[k]], , drop = FALSE])
+            md_down <- col_med(x_un[down_tips[[k]], , drop = FALSE])
+            md_up <- col_med(x_un[up_tips[[k]], , drop = FALSE])
             res[, k] <- weights[k] * log(md_down / md_up)
         }
     } else {
@@ -474,13 +483,13 @@ geometric.mean <- function(x, pseudonum = 0, na.rm = TRUE, nozero=FALSE){
             idx_d <- down_tips[[k]]
             idx_u <- up_tips[[k]]
             for (s in seq_len(n_smp)) {
-                signed_v <- c(x[idx_d, s], -x[idx_u, s])
+                signed_v <- c(x_un[idx_d, s], -x_un[idx_u, s])
                 res[s, k] <- bal_fn(signed_v, na.rm = TRUE)
             }
         }
     }
 
-    rownames(res) <- colnames(x)
+    rownames(res) <- smp_names
     colnames(res) <- as.character(inodes)
     res
 }

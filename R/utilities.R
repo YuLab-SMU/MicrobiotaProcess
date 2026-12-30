@@ -156,11 +156,12 @@ fillNAtax <- function(taxdf, type="species"){
     }else{
         c("k", "p", "c", "o", "f", "g", "s", "st")[seq_len(nc)]
     }
-    first_val <- as.character(taxdf[1L, 1L])
-    has_prefix <- !is.na(first_val) && (
-        grepl("^k__", first_val, ignore.case = TRUE) ||
-        grepl("^d1__", first_val, ignore.case = TRUE) ||
-        grepl("^d__", first_val, ignore.case = TRUE)
+    col1_chr <- as.character(taxdf[, 1L])
+    non_empty_col1 <- col1_chr[!is.na(col1_chr) & nzchar(col1_chr)]
+    probe_val <- if (length(non_empty_col1) > 0L) non_empty_col1[1L] else NA_character_
+    has_prefix <- !is.na(probe_val) && (
+        grepl("^k__", probe_val, ignore.case = TRUE) ||
+        grepl("^d[0-9]*__", probe_val, ignore.case = TRUE)
     )
     if (!has_prefix){
         tmprownames <- rownames(taxdf)
@@ -240,7 +241,8 @@ repduplicatedtaxcheck <- function(taxdf){
         return(taxdf)
     }
     rn <- rownames(taxdf)
-    for (iter in seq_len(7L)) {
+    max_iter <- max(1L, ncol(taxdf))
+    for (iter in seq_len(max_iter)) {
         res <- .disambiguate_tax_cols(taxdf, start_col = 2L)
         taxdf <- res$data
         if (!res$changed) {

@@ -208,4 +208,72 @@ test_that("filltaxname equal-NA-count matrix-collapse fix and get_count / .dist_
     df_d <- MicrobiotaProcess:::.dist_to_df(m_d)
     expect_equal(nrow(df_d), 4L + choose(4L, 2L))
     expect_equal(as.numeric(MicrobiotaProcess:::.df_to_dist(df_d)), as.numeric(m_d))
+
+    ## Leading NA in row 1 col 1 must NOT double-prefix subsequent pre-prefixed rows
+    tax_lead_na <- data.frame(
+        Kingdom = c(NA_character_, "k__Bacteria", "k__Archaea"),
+        Phylum  = c(NA_character_, "p__Firmicutes", "p__Euryarchaeota"),
+        Class   = c(NA_character_, "c__Bacilli", NA_character_),
+        row.names = c("OTU_NA", "OTU_B", "OTU_A"),
+        stringsAsFactors = FALSE
+    )
+    filled_lead <- MicrobiotaProcess:::fillNAtax(tax_lead_na)
+    expect_identical(filled_lead["OTU_B", "Kingdom"], "k__Bacteria")
+    expect_identical(filled_lead["OTU_NA", "Kingdom"], "k__Unknown")
+    expect_false(any(grepl("^k__k__", filled_lead$Kingdom)))
+
+    ## >7 rank hierarchy (10-level custom ontology) disambiguates across all 10 ranks
+    tax_10 <- data.frame(matrix(paste0("Term_", rep(1:2, each = 2)), nrow = 4, ncol = 10), stringsAsFactors = FALSE)
+    tax_10[, 1] <- c("RootA", "RootB", "RootA", "RootB")
+    filled_10 <- MicrobiotaProcess:::fillNAtax(tax_10, type = "others")
+    expect_equal(ncol(filled_10), 10L)
+    ## Child terms in col 10 under RootA vs RootB must be distinct after propagation
+    expect_false(identical(filled_10[1, 10], filled_10[2, 10]))
+})
+
+test_that("O(N*S) postorder DP in mp_balance_clade matches exact reference on skewed caterpillar trees & ggdiffclade respects removeUnknown", {
+    ## Worst-case skewed caterpillar binary tree (depth = N - 1)
+    tr_skew <- ape::stree(30, type = "left")
+    set.seed(19)
+    ab_skew <- matrix(rpois(30 * 6, lambda = 12) + 1, nrow = 30, ncol = 6,
+                      dimnames = list(tr_skew$tip.label, paste0("S", 1:6)))
+    inodes_sk <- seq.int(31L, 30L + tr_skew$Nnode)
+    b_struct <- MicrobiotaProcess:::.build_binary_postorder_struct(tr_skew, inodes_sk)
+    t2a <- MicrobiotaProcess:::.convert_balance_tip2ancestors(tr_skew, inodes_sk)
+    for (bf in c("geometric.mean", "mean", "median")) {
+        fast_m <- MicrobiotaProcess:::.internal_balance_fast(ab_skew, b_struct, bf)
+        ref_m <- MicrobiotaProcess:::.internal_balance(ab_skew, t2a, bf)
+        expect_equal(fast_m, ref_m, tolerance = 1e-12)
+    }
+
+    ## ggdiffclade(removeUnknown = TRUE, reduce = FALSE) hides `__un_` clade labels
+    tax_df <- data.frame(
+        Kingdom = c("k__Bacteria", "k__Bacteria", "k__Bacteria", "k__Bacteria"),
+        Phylum  = c("p__Firmicutes", "p__Firmicutes", "p__Bacteroidetes", "p__Bacteroidetes"),
+        Class   = c("c__Bacilli", "c__un_p__Firmicutes", "c__Bacteroidia", "c__Bacteroidia"),
+        Genus   = c("g__Lactobacillus", "g__un_p__Firmicutes", "g__Bacteroides", "g__Prevotella"),
+        row.names = paste0("OTU", 1:4),
+        stringsAsFactors = FALSE
+    )
+    attr(tax_df, "fillNAtax") <- TRUE
+    node_df <- data.frame(
+        f = c("p__Firmicutes", "c__un_p__Firmicutes", "g__un_p__Firmicutes", "p__Bacteroidetes", "c__Bacteroidia"),
+        Grp = c("G1", "G1", "G1", "G2", "G2"),
+        pvalue = c(0.001, 0.002, 0.003, 0.001, 0.004),
+        stringsAsFactors = FALSE
+    )
+    muffle_ggtree_size <- function(expr) {
+        withCallingHandlers(expr, warning = function(w) {
+            if (grepl("Using `size` aesthetic for lines was deprecated", conditionMessage(w))) {
+                invokeRestart("muffleWarning")
+            }
+        })
+    }
+    p_dc <- muffle_ggtree_size(
+        ggdiffclade(obj = tax_df, nodedf = node_df, factorName = "Grp", size = "pvalue",
+                    taxlevel = 4, removeUnknown = TRUE, reduce = FALSE)
+    )
+    gb_dc <- muffle_ggtree_size(ggplot2::ggplot_build(p_dc))
+    all_drawn_labels <- unlist(lapply(gb_dc$data, function(d) if ("label" %in% names(d)) as.character(d$label) else character(0)))
+    expect_false(any(grepl("__un_", all_drawn_labels)))
 })

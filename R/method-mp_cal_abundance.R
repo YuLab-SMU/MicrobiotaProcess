@@ -212,15 +212,14 @@ setGeneric("mp_cal_abundance",
 .cal_abundance_from_matrix <- function(mat, tax_map_df, sampleda_aligned, abun_nm, byID2, relative) {
     sample_ids <- colnames(mat)
     m_len <- length(sample_ids)
-    col_tot <- colSums(mat, na.rm = TRUE)
+    mat_un <- unname(mat)
+    col_tot <- colSums(mat_un, na.rm = TRUE)
     safe_col_denom <- ifelse(col_tot > 0, col_tot, 1)
+    inv_col_scale <- ifelse(col_tot > 0, 100 / safe_col_denom, 0)
 
     otu_rel_mat <- NULL
     if (is.null(byID2) && isTRUE(relative)) {
-        otu_rel_mat <- sweep(mat, 2L, safe_col_denom, "/") * 100
-        if (any(col_tot == 0)) {
-            otu_rel_mat[, col_tot == 0] <- 0
-        }
+        otu_rel_mat <- sweep(mat, 2L, inv_col_scale, "*")
     }
 
     tax_cols <- colnames(tax_map_df)
@@ -233,48 +232,49 @@ setGeneric("mp_cal_abundance",
         sampledat <- tibble::as_tibble(remove_MP_internal_res(x = sampleda_aligned))
         extra_sample_cols <- as.list(sampledat[setdiff(colnames(sampledat), "Sample")])
 
+        proto_cols <- if (isTRUE(relative)) {
+            c(
+                list(Sample = sample_ids),
+                stats::setNames(list(numeric(m_len), numeric(m_len)), c(newabun, newRelabun)),
+                extra_sample_cols
+            )
+        } else {
+            c(
+                list(Sample = sample_ids),
+                stats::setNames(list(numeric(m_len)), newabun),
+                extra_sample_cols
+            )
+        }
+        proto_tbl <- tibble::new_tibble(proto_cols, nrow = m_len)
+        otu_rel_un <- if (!is.null(otu_rel_mat)) unname(otu_rel_mat) else NULL
+
         for (idx_r in seq_along(tax_cols)) {
             r_nm <- tax_cols[idx_r]
             f_vec <- as.character(tax_map_df[[r_nm]])
             if (idx_r == 1L && !anyNA(f_vec) && !anyDuplicated(f_vec)) {
-                rank_abun <- mat
+                rank_abun <- mat_un
                 feat_labels <- f_vec
-                rank_rel <- otu_rel_mat
+                rank_rel <- otu_rel_un
             } else {
-                rs_obj <- .rowsum_preserve_na(mat, f_vec)
-                rank_abun <- rs_obj$matrix
+                rs_obj <- .rowsum_preserve_na(mat_un, f_vec)
+                rank_abun <- unname(rs_obj$matrix)
                 feat_labels <- rs_obj$labels
-                if (isTRUE(relative)) {
-                    rank_rel <- sweep(rank_abun, 2L, safe_col_denom, "/") * 100
-                    if (any(col_tot == 0)) {
-                        rank_rel[, col_tot == 0] <- 0
-                    }
-                } else {
-                    rank_rel <- NULL
-                }
+                rank_rel <- if (isTRUE(relative)) sweep(rank_abun, 2L, inv_col_scale, "*") else NULL
             }
 
             n_feat <- nrow(rank_abun)
             nested_col <- if (isTRUE(relative)) {
                 lapply(seq_len(n_feat), function(k) {
-                    cols_k <- c(
-                        list(Sample = sample_ids),
-                        stats::setNames(
-                            list(as.numeric(rank_abun[k, ]), as.numeric(rank_rel[k, ])),
-                            c(newabun, newRelabun)
-                        ),
-                        extra_sample_cols
-                    )
-                    tibble::new_tibble(cols_k, nrow = m_len)
+                    tk <- proto_tbl
+                    tk[[2L]] <- rank_abun[k, ]
+                    tk[[3L]] <- rank_rel[k, ]
+                    tk
                 })
             } else {
                 lapply(seq_len(n_feat), function(k) {
-                    cols_k <- c(
-                        list(Sample = sample_ids),
-                        stats::setNames(list(as.numeric(rank_abun[k, ])), newabun),
-                        extra_sample_cols
-                    )
-                    tibble::new_tibble(cols_k, nrow = m_len)
+                    tk <- proto_tbl
+                    tk[[2L]] <- rank_abun[k, ]
+                    tk
                 })
             }
             da_list[[idx_r]] <- tibble::tibble(
@@ -303,19 +303,29 @@ setGeneric("mp_cal_abundance",
         grp_unique <- grp_df[!duplicated(grp_code), , drop = FALSE]
         g_len <- nrow(grp_unique)
         grp_cols_list <- as.list(grp_unique)
+        n_grp_cols <- length(grp_cols_list)
         grp_counts <- as.numeric(tabulate(grp_code, nbins = g_len))
         grp_tot <- as.numeric(rowsum(col_tot, group = grp_code, reorder = TRUE, na.rm = TRUE))
-        safe_grp_denom <- ifelse(grp_tot > 0, grp_tot, 1)
+        inv_grp_scale <- ifelse(grp_tot > 0, 100 / grp_tot, 0)
+
+        proto_grp_cols <- if (isTRUE(relative)) {
+            c(grp_cols_list, stats::setNames(list(numeric(g_len), numeric(g_len)), c(newabun, newRelabun)))
+        } else {
+            c(grp_cols_list, stats::setNames(list(numeric(g_len)), newabun))
+        }
+        proto_grp_tbl <- tibble::new_tibble(proto_grp_cols, nrow = g_len)
+        pos1 <- n_grp_cols + 1L
+        pos2 <- n_grp_cols + 2L
 
         for (idx_r in seq_along(tax_cols)) {
             r_nm <- tax_cols[idx_r]
             f_vec <- as.character(tax_map_df[[r_nm]])
             if (idx_r == 1L && !anyNA(f_vec) && !anyDuplicated(f_vec)) {
-                rank_abun <- mat
+                rank_abun <- mat_un
                 feat_labels <- f_vec
             } else {
-                rs_obj <- .rowsum_preserve_na(mat, f_vec)
-                rank_abun <- rs_obj$matrix
+                rs_obj <- .rowsum_preserve_na(mat_un, f_vec)
+                rank_abun <- unname(rs_obj$matrix)
                 feat_labels <- rs_obj$labels
             }
             n_feat <- nrow(rank_abun)
@@ -323,28 +333,19 @@ setGeneric("mp_cal_abundance",
             grp_sum_mat <- matrix(t(grp_sum_t), nrow = n_feat, ncol = g_len)
 
             if (isTRUE(relative)) {
-                grp_rel_mat <- sweep(grp_sum_mat, 2L, safe_grp_denom, "/") * 100
-                if (any(grp_tot == 0)) {
-                    grp_rel_mat[, grp_tot == 0] <- 0
-                }
+                grp_rel_mat <- sweep(grp_sum_mat, 2L, inv_grp_scale, "*")
                 nested_col <- lapply(seq_len(n_feat), function(k) {
-                    cols_k <- c(
-                        grp_cols_list,
-                        stats::setNames(
-                            list(as.numeric(grp_sum_mat[k, ]), as.numeric(grp_rel_mat[k, ])),
-                            c(newabun, newRelabun)
-                        )
-                    )
-                    tibble::new_tibble(cols_k, nrow = g_len)
+                    tk <- proto_grp_tbl
+                    tk[[pos1]] <- grp_sum_mat[k, ]
+                    tk[[pos2]] <- grp_rel_mat[k, ]
+                    tk
                 })
             } else {
                 grp_mean_mat <- sweep(grp_sum_mat, 2L, grp_counts, "/")
                 nested_col <- lapply(seq_len(n_feat), function(k) {
-                    cols_k <- c(
-                        grp_cols_list,
-                        stats::setNames(list(as.numeric(grp_mean_mat[k, ])), newabun)
-                    )
-                    tibble::new_tibble(cols_k, nrow = g_len)
+                    tk <- proto_grp_tbl
+                    tk[[pos1]] <- grp_mean_mat[k, ]
+                    tk
                 })
             }
             da_list[[idx_r]] <- tibble::tibble(
